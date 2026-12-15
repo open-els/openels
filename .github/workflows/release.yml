@@ -52,6 +52,13 @@ jobs:
       series_matrix: ${{ steps.plan.outputs.series_matrix }}
       source_date_epoch: ${{ steps.plan.outputs.source_date_epoch }}
     steps:
+      - name: Enforce refs/heads/main release boundary
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: release.yml may only be dispatched from refs/heads/main (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -99,7 +106,7 @@ jobs:
               if p.returncode == 0:
                   return True
               err = (p.stderr + "\n" + p.stdout).lower()
-              if any(marker in err for marker in ("not found", "manifest unknown", "404")):
+              if any(marker in err for marker in ("not found", "manifest unknown", "status code 404", "http 404", "404 not found")):
                   return False
               raise SystemExit(
                   f"ERROR (fail-closed): Unable to determine if immutable tag {repo}:{tag} exists: {p.stderr.strip()}"
@@ -208,12 +215,12 @@ jobs:
           PY
           echo "source_date_epoch=$(git log -1 --pretty=%ct)" >> "${GITHUB_OUTPUT}"
 
-      - name: Capture full cross-checked upstream advisory snapshot once per release
+      - name: Capture pinned cross-checked upstream advisory snapshot once per release
         if: steps.plan.outputs.has_work == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          uv run --project tools openels watch --repo-root . --cross-check-limit 0 --output watch-snapshot.json
+          uv run --project tools openels watch --repo-root . --pinned --cross-check-limit 0 --output watch-snapshot.json
 
       - name: Upload shared upstream advisory snapshot
         if: steps.plan.outputs.has_work == 'true'
@@ -236,6 +243,13 @@ jobs:
       contents: read
       packages: write
     steps:
+      - name: Enforce refs/heads/main release boundary
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: release.yml may only be dispatched from refs/heads/main (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -299,6 +313,13 @@ jobs:
     env:
       OPENELS_REQUIRE_SUPPLYCHAIN: "1"
     steps:
+      - name: Enforce refs/heads/main release boundary
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: release.yml may only be dispatched from refs/heads/main (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -529,6 +550,13 @@ jobs:
     env:
       OPENELS_REQUIRE_SUPPLYCHAIN: "1"
     steps:
+      - name: Enforce refs/heads/main release boundary
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: release.yml may only be dispatched from refs/heads/main (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -661,8 +689,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install Cosign (keyless OIDC)
+      - name: Install Cosign (keyless OIDC, pinned v2.5.2)
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        with:
+          cosign-release: 'v2.5.2'
 
       - name: Validate candidate digests & enforce variant attestation coverage
         id: meta
@@ -858,10 +888,25 @@ jobs:
               echo "ERROR: Immutable tag ${ref} already exists! Refusing overwrite." >&2
               exit 1
             fi
-            if echo "${out}" | grep -qiE 'not found|manifest unknown|404'; then
+            if echo "${out}" | grep -qiE 'not found|manifest unknown|status code 404|http 404|404 not found'; then
               return 0
             fi
             echo "ERROR (fail-closed): Unable to verify absence of immutable tag ${ref}: ${out}" >&2
+            exit 1
+          }
+
+          verify_tag_digest() {
+            local ref="$1"
+            local expected="$2"
+            local actual=""
+            for attempt in 1 2 3 4; do
+              actual="$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
+              if [ "${actual}" = "${expected}" ]; then
+                return 0
+              fi
+              sleep $((attempt * 2))
+            done
+            echo "ERROR: Readback digest mismatch for ${ref}: expected ${expected}, got ${actual:-<empty>}" >&2
             exit 1
           }
 
@@ -873,7 +918,7 @@ jobs:
             DIG="$(jq -r '.standard' bundle/digests.json)"
             IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
             printf -- '- `%s`: `%s@%s`\n\n' "${IMM}" "${REPO}" "${DIG}" >> "${NOTES_FILE}"
-            printf 'Includes GPG-verified GPLv2 corresponding source archives (anchored to Ubuntu `InRelease`), full-image Multi-Arch GPL/LGPL source manifest, merged SPDX SBOM, verified OpenVEX v0.2.0, and native `amd64` + `arm64` Trivy 0-CVE scans.\n' >> "${NOTES_FILE}"
+            printf 'Includes GPG-verified GPLv2 corresponding source archives (anchored to Ubuntu `InRelease`), full-image Multi-Arch GPL/LGPL source manifest, merged SPDX 2.3 SBOM, recipe-pinned OpenVEX v0.2.0, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs).\n' >> "${NOTES_FILE}"
             FILES+=(
               "bundle/artifacts/mysql-${SERIES}.spdx.json"
               "bundle/artifacts/mysql-${SERIES}.openvex.json"
@@ -895,7 +940,7 @@ jobs:
                 "bundle/artifacts/runtime-${SERIES}-${V}.arm64.trivy.json"
               )
             done
-            printf '\nIncludes custom SPDX SBOM, verified OpenVEX v0.2.0, full-image Multi-Arch GPL/LGPL source manifest, and native `amd64` + `arm64` Trivy 0-CVE OS scans. Named "OpenELS for PHP" per PHP License 3.01 Clause 4 ("Foo for PHP").\n' >> "${NOTES_FILE}"
+            printf '\nIncludes custom SPDX 2.3 SBOM, recipe-pinned OpenVEX v0.2.0, full-image Multi-Arch GPL/LGPL source manifest, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs). Named "OpenELS for PHP" per PHP License 3.01 Clause 4 ("Foo for PHP").\n' >> "${NOTES_FILE}"
           fi
 
           # Tight fail-closed check immediately before creating immutable tags & uploading release assets
@@ -913,6 +958,7 @@ jobs:
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
               assert_immutable_tag_absent "${REPO}:${IMM}"
               imagetools_create_retry "${REPO}:${IMM}" "${REPO}@${DIG}"
+              verify_tag_digest "${REPO}:${IMM}" "${DIG}"
             done
           else
             gh release create "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft \
@@ -924,6 +970,7 @@ jobs:
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
               assert_immutable_tag_absent "${REPO}:${IMM}"
               imagetools_create_retry "${REPO}:${IMM}" "${REPO}@${DIG}"
+              verify_tag_digest "${REPO}:${IMM}" "${DIG}"
             done
             gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
           fi
@@ -933,6 +980,7 @@ jobs:
             DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
             for FLT in $(echo "${FLOATING_MAP_JSON}" | jq -r --arg v "$V" '.[$v][]'); do
               imagetools_create_retry "${REPO}:${FLT}" "${REPO}@${DIG}"
+              verify_tag_digest "${REPO}:${FLT}" "${DIG}"
             done
           done
 
@@ -945,18 +993,19 @@ jobs:
     permissions:
       packages: write
     steps:
-      - name: Delete candidate-${{ github.run_id }}-* tags from GHCR
+      - name: Delete candidate-${{ github.run_id }}-* tags from GHCR (fail-closed)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ORG: ${{ github.repository_owner }}
           PREFIX: "candidate-${{ github.run_id }}-"
           SERIES_MATRIX_JSON: ${{ needs.plan.outputs.series_matrix }}
         run: |
-          set -eu
-          REPOS="$(echo "${SERIES_MATRIX_JSON}" | jq -r '.include[].repo' | sort -u)"
+          set -euo pipefail
+          REPOS="$(echo "${SERIES_MATRIX_JSON}" | jq -er '.include[].repo' | sort -u)"
           for FULL_REPO in ${REPOS}; do
             PKG="${FULL_REPO##*/}"
-            VERSIONS_JSON="$(gh api "/orgs/${ORG}/packages/container/${PKG}/versions?per_page=100" 2>/dev/null || echo '[]')"
+            # Fail loudly if GHCR package listing API fails (no silent fallback to [])
+            VERSIONS_JSON="$(gh api --paginate --slurp "/orgs/${ORG}/packages/container/${PKG}/versions?per_page=100" | jq -e 'add // []')"
             IDS="$(echo "${VERSIONS_JSON}" | jq -r --arg pfx "${PREFIX}" '
               .[] | select((.metadata.container.tags // []) | length > 0)
                   | select((.metadata.container.tags // []) | all(startswith($pfx)))
@@ -964,6 +1013,16 @@ jobs:
             ')"
             for VID in ${IDS}; do
               echo "Deleting temporary candidate version ${PKG}#${VID}"
-              gh api -X DELETE "/orgs/${ORG}/packages/container/${PKG}/versions/${VID}" || true
+              gh api -X DELETE "/orgs/${ORG}/packages/container/${PKG}/versions/${VID}"
             done
+            # Post-delete verification: assert zero unpromoted candidate-only versions remain
+            REMAINING="$(gh api --paginate --slurp "/orgs/${ORG}/packages/container/${PKG}/versions?per_page=100" | jq -e 'add // []' | jq -r --arg pfx "${PREFIX}" '
+              .[] | select((.metadata.container.tags // []) | length > 0)
+                  | select((.metadata.container.tags // []) | all(startswith($pfx)))
+                  | .id
+            ')"
+            if [ -n "${REMAINING}" ]; then
+              echo "ERROR: Unpromoted candidate version(s) remain in ${PKG}: ${REMAINING}" >&2
+              exit 1
+            fi
           done

@@ -8,8 +8,6 @@
 
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
-ARG DEBIAN_SNAPSHOT=20261214T120000Z
-
 ENV PHPIZE_DEPS="\
     autoconf \
     dpkg-dev \
@@ -34,22 +32,20 @@ LABEL org.opencontainers.image.title="OpenELS for PHP 7.4 (apache)" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
       org.opencontainers.image.version="7.4.33-sec20261204-apache-r1" \
       org.opencontainers.image.licenses="PHP-3.01" \
-      org.openels.licensing.scope="primary-runtime; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
+      org.openels.licensing.scope="primary-runtime; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.repository="https://github.com/remicollet/php-src-security" \
       org.openels.upstream.branch="PHP-7.4-security-backports" \
       org.openels.upstream.commit="c9410b00d4a8b210da9bffe2676aef7e34349057" \
       org.openels.upstream.base-version="7.4.33" \
       org.openels.upstream.patch-level="sec20261204" \
-      org.openels.upstream.snapshot="${DEBIAN_SNAPSHOT}"
+      org.openels.upstream.snapshot="20261214T120000Z"
 
 # 1. Pin Debian 12 snapshot & upgrade base OS to eliminate fixable OS CVEs
 RUN set -eux; \
-    if [ -n "${DEBIAN_SNAPSHOT}" ]; then \
-      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
-      printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm-updates main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s/ bookworm-security main\n' \
-        "${DEBIAN_SNAPSHOT}" "${DEBIAN_SNAPSHOT}" "${DEBIAN_SNAPSHOT}" > /etc/apt/sources.list.d/debian-snapshot.list; \
-      printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
-    fi; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm-updates main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s/ bookworm-security main\n' \
+      "20261214T120000Z" "20261214T120000Z" "20261214T120000Z" > /etc/apt/sources.list.d/debian-snapshot.list; \
+    printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \
@@ -72,12 +68,16 @@ RUN set -eux; \
     a2enmod mpm_prefork; \
     sed -ri 's/^export ([^=]+)=(.*)$/: ${\1:=\2}\nexport \1/' "$APACHE_ENVVARS"; \
     set +u; . "$APACHE_ENVVARS"; set -u; \
-    for dir in "$APACHE_LOCK_DIR" "$APACHE_RUN_DIR" "$APACHE_LOG_DIR" /var/www/html; do \
+    for dir in "$APACHE_LOCK_DIR" "$APACHE_RUN_DIR" "$APACHE_LOG_DIR"; do \
       rm -rf "$dir"; \
       mkdir -p "$dir"; \
       chown "$APACHE_RUN_USER:$APACHE_RUN_GROUP" "$dir"; \
       chmod 1777 "$dir"; \
     done; \
+    rm -rf /var/www/html; \
+    mkdir -p /var/www/html; \
+    chown "$APACHE_RUN_USER:$APACHE_RUN_GROUP" /var/www/html; \
+    chmod 0755 /var/www/html; \
     ln -sfT /dev/stderr "$APACHE_LOG_DIR/error.log"; \
     ln -sfT /dev/stdout "$APACHE_LOG_DIR/access.log"; \
     ln -sfT /dev/stdout "$APACHE_LOG_DIR/other_vhosts_access.log"; \
@@ -85,15 +85,16 @@ RUN set -eux; \
     printf '<FilesMatch \\.php$>\n    SetHandler application/x-httpd-php\n</FilesMatch>\nDirectoryIndex disabled\nDirectoryIndex index.php index.html\n<Directory /var/www/>\n    Options -Indexes\n    AllowOverride All\n</Directory>\n' > /etc/apache2/conf-available/docker-php.conf; \
     a2enconf docker-php
 
-COPY common/scripts/docker-php-entrypoint /usr/local/bin/
-COPY common/scripts/docker-php-source /usr/local/bin/
-COPY common/scripts/docker-php-ext-configure /usr/local/bin/
-COPY common/scripts/docker-php-ext-install /usr/local/bin/
-COPY common/scripts/docker-php-ext-enable /usr/local/bin/
-COPY common/scripts/apache2-foreground /usr/local/bin/
-COPY common/scripts/LICENSE.MIT /usr/share/doc/openels/DOCKER-SCRIPTS-LICENSE.MIT
-COPY common/SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
-COPY common/patches/ /tmp/openels-patches/
+COPY --chmod=0755 common/scripts/docker-php-entrypoint /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-source /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-ext-configure /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-ext-install /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-ext-enable /usr/local/bin/
+COPY --chmod=0755 common/scripts/apache2-foreground /usr/local/bin/
+COPY --chmod=0644 common/scripts/LICENSE.MIT /usr/share/doc/openels/DOCKER-SCRIPTS-LICENSE.MIT
+COPY --chmod=0644 common/SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
+COPY --chmod=0644 common/patches/7.4/ /tmp/openels-patches/7.4/
+COPY --chmod=0644 common/patches/MANIFEST.json /tmp/openels-patches/MANIFEST.json
 
 # Build from exact pinned upstream commit and preserve PHPIZE_DEPS for drop-in docker-php-ext-install
 RUN set -eux; \

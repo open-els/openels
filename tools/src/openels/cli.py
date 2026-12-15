@@ -10,6 +10,7 @@ from openels.models import (
     SHA256_HEX_RE,
     MysqlRecipe,
     RuntimePhpRecipe,
+    atomic_write_text,
     load_all_recipes,
     load_recipe,
     validate_repo_references,
@@ -71,13 +72,17 @@ def _cmd_render(args: argparse.Namespace) -> int:
 
 def _cmd_watch(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
-    report = run_watch(repo_root, target=args.target, cross_check_limit=args.cross_check_limit)
+    report = run_watch(
+        repo_root,
+        target=args.target,
+        cross_check_limit=args.cross_check_limit,
+        pinned_only=args.pinned,
+    )
     payload = json.dumps(report.model_dump(), indent=2, ensure_ascii=False) + "\n"
     if args.output:
         out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(payload, encoding="utf-8")
-        print(f"Wrote watch report to {out_path} (has_updates={report.has_updates})")
+        atomic_write_text(out_path, payload)
+        print(f"Wrote watch report to {out_path} (pinned={args.pinned}, has_updates={report.has_updates})")
     else:
         print(payload, end="")
     return 0
@@ -103,8 +108,7 @@ def _cmd_check_base(args: argparse.Namespace) -> int:
     payload = json.dumps(report.model_dump(), indent=2, ensure_ascii=False) + "\n"
     if args.output:
         out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(payload, encoding="utf-8")
+        atomic_write_text(out_path, payload)
         print(f"Wrote base image report to {out_path} (has_updates={report.has_updates})")
     else:
         print(payload, end="")
@@ -138,9 +142,6 @@ def _cmd_sbom_vex(args: argparse.Namespace) -> int:
         image_digest=args.image_digest,
         variant=args.variant,
     )
-    out_spdx = Path(args.out_spdx)
-    out_spdx.parent.mkdir(parents=True, exist_ok=True)
-    out_spdx.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     vuln_ids: list[str] = []
     verified_fixed_ids: set[str] = set()
@@ -148,9 +149,21 @@ def _cmd_sbom_vex(args: argparse.Namespace) -> int:
     advisory_details: dict[str, str] = {}
     if args.watch_report:
         wdata = WatchReport.model_validate(json.loads(Path(args.watch_report).read_text(encoding="utf-8")))
+        matched = False
         if isinstance(recipe, MysqlRecipe):
             for m in wdata.mysql:
                 if m.series == recipe.series:
+                    matched = True
+                    if (
+                        m.current_version != recipe.upstream.package_version
+                        or m.evaluated_version != recipe.upstream.package_version
+                    ):
+                        raise ValueError(
+                            f"Refusing OpenVEX generation for mysql/{recipe.series}: watch report "
+                            f"evaluated_version={m.evaluated_version!r} / current_version={m.current_version!r} "
+                            f"does not match recipe package_version={recipe.upstream.package_version!r}. "
+                            "Run `openels watch --pinned` to anchor VEX strictly to the built recipe."
+                        )
                     vuln_ids.extend(m.post_eol_cves)
                     verified_fixed_ids.update(m.verified_fixed_cves)
                     not_affected_ids.update(m.not_affected_cves)
@@ -158,10 +171,26 @@ def _cmd_sbom_vex(args: argparse.Namespace) -> int:
         elif isinstance(recipe, RuntimePhpRecipe):
             for p in wdata.runtime_php:
                 if p.series == recipe.series:
+                    matched = True
+                    if (
+                        p.current_commit != recipe.upstream.commit
+                        or p.evaluated_commit != recipe.upstream.commit
+                    ):
+                        raise ValueError(
+                            f"Refusing OpenVEX generation for runtime-php/{recipe.series}: watch report "
+                            f"evaluated_commit={p.evaluated_commit!r} / current_commit={p.current_commit!r} "
+                            f"does not match recipe commit={recipe.upstream.commit!r}. "
+                            "Run `openels watch --pinned` to anchor VEX strictly to the built recipe."
+                        )
                     vuln_ids.extend(p.ghsa_ids)
                     vuln_ids.extend(p.cve_ids)
                     verified_fixed_ids.update(p.verified_advisory_ids)
                     advisory_details.update(p.ghsa_cross_check)
+        if not matched:
+            raise ValueError(
+                f"Watch report {args.watch_report!r} contains no matching entry for "
+                f"{recipe.product_type} series {recipe.series!r}"
+            )
 
     vex = generate_openvex(
         recipe=recipe,
@@ -173,9 +202,11 @@ def _cmd_sbom_vex(args: argparse.Namespace) -> int:
         advisory_details=advisory_details,
         variant=args.variant,
     )
+    out_spdx = Path(args.out_spdx)
     out_vex = Path(args.out_vex)
-    out_vex.parent.mkdir(parents=True, exist_ok=True)
-    out_vex.write_text(json.dumps(vex, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # Write both artifacts atomically only after both SPDX and OpenVEX succeeded in memory
+    atomic_write_text(out_spdx, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
+    atomic_write_text(out_vex, json.dumps(vex, indent=2, ensure_ascii=False) + "\n")
     fixed_cnt = sum(1 for s in vex["statements"] if s["status"] == "fixed")
     print(
         f"Wrote merged SPDX ({len(merged.get('packages', []))} packages) -> {out_spdx} "
@@ -229,8 +260,7 @@ def _cmd_gpl_manifest(args: argparse.Namespace) -> int:
         primary_source_sha256s=primary_sha256s,
     )
     out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_text(out_path, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     print(
         f"Wrote GPL/LGPL source manifest ({manifest['gpl_lgpl_source_package_count']} GPL/LGPL source pkgs "
         f"out of {manifest['total_dpkg_packages_inspected']} binary pkgs) -> {out_path}"
@@ -279,6 +309,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=25,
         help="Max CVEs/GHSAs to cross-check per recipe (0 = unlimited).",
+    )
+    p_watch.add_argument(
+        "--pinned",
+        action="store_true",
+        help="Evaluate CVEs/GHSAs strictly against pinned recipe version/commit (for OpenVEX accuracy).",
     )
     p_watch.add_argument("--output", help="Optional path to save WatchReport JSON.")
     p_watch.set_defaults(func=_cmd_watch)

@@ -7,9 +7,7 @@
 
 FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
-ARG APT_SNAPSHOT=20261214T120000Z
-ARG MYSQL_PKG_VERSION=8.0.46-0ubuntu0.24.04.6
-ENV MYSQL_VERSION=${MYSQL_PKG_VERSION}
+ENV MYSQL_VERSION="8.0.46-0ubuntu0.24.04.6"
 
 LABEL org.opencontainers.image.title="OpenELS MySQL 8.0 Compat" \
       org.opencontainers.image.description="Independent community container image packaging Canonical Ubuntu 24.04 LTS security-maintained mysql-server-8.0. Not affiliated with or endorsed by Oracle or Canonical." \
@@ -17,10 +15,10 @@ LABEL org.opencontainers.image.title="OpenELS MySQL 8.0 Compat" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
       org.opencontainers.image.version="8.0.46-ubuntu24.04.6-r2" \
       org.opencontainers.image.licenses="GPL-2.0-only" \
-      org.openels.licensing.scope="primary-package; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
+      org.openels.licensing.scope="primary-package; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.provider="Canonical Ubuntu 24.04 LTS (noble/main)" \
-      org.openels.upstream.snapshot="${APT_SNAPSHOT}" \
-      org.openels.upstream.package="mysql-server-8.0=${MYSQL_PKG_VERSION}" \
+      org.openels.upstream.snapshot="20261214T120000Z" \
+      org.openels.upstream.package="mysql-server-8.0=8.0.46-0ubuntu0.24.04.6" \
       org.openels.upstream.support-until="2029-06"
 
 RUN set -eux; \
@@ -31,13 +29,12 @@ RUN set -eux; \
     printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; \
     chmod +x /usr/sbin/policy-rc.d; \
     export DEBIAN_FRONTEND=noninteractive; \
-    # 3. Bootstrap ca-certificates for HTTPS snapshot, then pin APT to exact snapshot timestamp & upgrade base OS
+    # 3. Bootstrap ca-certificates from Ubuntu archive to enable HTTPS snapshot.ubuntu.com,
+    #    then pin APT to exact recipe snapshot timestamp & upgrade base OS
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates; \
-    if [ -n "${APT_SNAPSHOT}" ]; then \
-      sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|g" /etc/apt/sources.list.d/ubuntu.sources; \
-      printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
-    fi; \
+    sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261214T120000Z/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261214T120000Z/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/20261214T120000Z/|g" /etc/apt/sources.list.d/ubuntu.sources; \
+    printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \
     apt-get install -y --no-install-recommends \
@@ -48,10 +45,10 @@ RUN set -eux; \
       xz-utils \
       zstd \
       "mysql-common" \
-      "mysql-client-core-8.0=${MYSQL_PKG_VERSION}" \
-      "mysql-client-8.0=${MYSQL_PKG_VERSION}" \
-      "mysql-server-core-8.0=${MYSQL_PKG_VERSION}" \
-      "mysql-server-8.0=${MYSQL_PKG_VERSION}"; \
+      "mysql-client-core-8.0=8.0.46-0ubuntu0.24.04.6" \
+      "mysql-client-8.0=8.0.46-0ubuntu0.24.04.6" \
+      "mysql-server-core-8.0=8.0.46-0ubuntu0.24.04.6" \
+      "mysql-server-8.0=8.0.46-0ubuntu0.24.04.6"; \
     gosu nobody true; \
     # 4. Strip build-time postinst artifacts, random datadir, credentials & logs
     rm -rf /var/lib/mysql /var/log/mysql/* /etc/mysql/debian.cnf /usr/sbin/policy-rc.d; \
@@ -65,12 +62,11 @@ RUN set -eux; \
     sed -i -E 's/^[[:space:]]*(bind-address|mysqlx-bind-address|log_error)[[:space:]]*=/# disabled-for-container \1 =/g' /etc/mysql/mysql.conf.d/mysqld.cnf; \
     printf '# OpenELS container my.cnf — user /etc/mysql/conf.d/ loaded last (highest priority)\n!includedir /etc/mysql/mysql.conf.d/\n!includedir /etc/mysql/conf.d/\n' > /etc/mysql/my.cnf
 
-COPY conf.d/99-openels-container.cnf /etc/mysql/mysql.conf.d/99-openels-container.cnf
-COPY LICENSE.GPLv2 /usr/share/doc/openels/LICENSE.GPLv2
-COPY SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
-    && ln -sf /usr/local/bin/docker-entrypoint.sh /entrypoint.sh
+COPY --chmod=0644 conf.d/99-openels-container.cnf /etc/mysql/mysql.conf.d/99-openels-container.cnf
+COPY --chmod=0644 LICENSE.GPLv2 /usr/share/doc/openels/LICENSE.GPLv2
+COPY --chmod=0644 SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN ln -sf /usr/local/bin/docker-entrypoint.sh /entrypoint.sh
 
 VOLUME ["/var/lib/mysql"]
 

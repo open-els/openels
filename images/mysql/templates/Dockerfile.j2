@@ -7,9 +7,7 @@
 
 FROM {{ recipe.base_image.repository }}:{{ recipe.base_image.tag }}@{{ recipe.base_image.digest }}
 
-ARG APT_SNAPSHOT={{ recipe.base_image.apt_snapshot }}
-ARG MYSQL_PKG_VERSION={{ recipe.upstream.package_version }}
-ENV MYSQL_VERSION=${MYSQL_PKG_VERSION}
+ENV MYSQL_VERSION="{{ recipe.upstream.package_version }}"
 
 LABEL org.opencontainers.image.title="OpenELS MySQL {{ recipe.series }} Compat" \
       org.opencontainers.image.description="Independent community container image packaging Canonical Ubuntu 24.04 LTS security-maintained mysql-server-{{ recipe.series }}. Not affiliated with or endorsed by Oracle or Canonical." \
@@ -17,10 +15,10 @@ LABEL org.opencontainers.image.title="OpenELS MySQL {{ recipe.series }} Compat" 
       org.opencontainers.image.source="https://github.com/{{ recipe.org }}/openels" \
       org.opencontainers.image.version="{{ recipe.tags.immutable }}" \
       org.opencontainers.image.licenses="{{ recipe.licensing.primary_license }}" \
-      org.openels.licensing.scope="primary-package; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
+      org.openels.licensing.scope="primary-package; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.provider="{{ recipe.upstream.provider }}" \
-      org.openels.upstream.snapshot="${APT_SNAPSHOT}" \
-      org.openels.upstream.package="mysql-server-{{ recipe.series }}=${MYSQL_PKG_VERSION}" \
+      org.openels.upstream.snapshot="{{ recipe.base_image.apt_snapshot }}" \
+      org.openels.upstream.package="mysql-server-{{ recipe.series }}={{ recipe.upstream.package_version }}" \
       org.openels.upstream.support-until="{{ recipe.upstream.support_until }}"
 
 RUN set -eux; \
@@ -31,13 +29,12 @@ RUN set -eux; \
     printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; \
     chmod +x /usr/sbin/policy-rc.d; \
     export DEBIAN_FRONTEND=noninteractive; \
-    # 3. Bootstrap ca-certificates for HTTPS snapshot, then pin APT to exact snapshot timestamp & upgrade base OS
+    # 3. Bootstrap ca-certificates from Ubuntu archive to enable HTTPS snapshot.ubuntu.com,
+    #    then pin APT to exact recipe snapshot timestamp & upgrade base OS
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates; \
-    if [ -n "${APT_SNAPSHOT}" ]; then \
-      sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|g" /etc/apt/sources.list.d/ubuntu.sources; \
-      printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
-    fi; \
+    sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/{{ recipe.base_image.apt_snapshot }}/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/{{ recipe.base_image.apt_snapshot }}/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/{{ recipe.base_image.apt_snapshot }}/|g" /etc/apt/sources.list.d/ubuntu.sources; \
+    printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \
     apt-get install -y --no-install-recommends \
@@ -48,10 +45,10 @@ RUN set -eux; \
       xz-utils \
       zstd \
       "mysql-common" \
-      "mysql-client-core-{{ recipe.series }}=${MYSQL_PKG_VERSION}" \
-      "mysql-client-{{ recipe.series }}=${MYSQL_PKG_VERSION}" \
-      "mysql-server-core-{{ recipe.series }}=${MYSQL_PKG_VERSION}" \
-      "mysql-server-{{ recipe.series }}=${MYSQL_PKG_VERSION}"; \
+      "mysql-client-core-{{ recipe.series }}={{ recipe.upstream.package_version }}" \
+      "mysql-client-{{ recipe.series }}={{ recipe.upstream.package_version }}" \
+      "mysql-server-core-{{ recipe.series }}={{ recipe.upstream.package_version }}" \
+      "mysql-server-{{ recipe.series }}={{ recipe.upstream.package_version }}"; \
     gosu nobody true; \
     # 4. Strip build-time postinst artifacts, random datadir, credentials & logs
     rm -rf /var/lib/mysql /var/log/mysql/* /etc/mysql/debian.cnf /usr/sbin/policy-rc.d; \
@@ -65,12 +62,11 @@ RUN set -eux; \
     sed -i -E 's/^[[:space:]]*(bind-address|mysqlx-bind-address|log_error)[[:space:]]*=/# disabled-for-container \1 =/g' /etc/mysql/mysql.conf.d/mysqld.cnf; \
     printf '# OpenELS container my.cnf — user /etc/mysql/conf.d/ loaded last (highest priority)\n!includedir /etc/mysql/mysql.conf.d/\n!includedir /etc/mysql/conf.d/\n' > /etc/mysql/my.cnf
 
-COPY conf.d/99-openels-container.cnf /etc/mysql/mysql.conf.d/99-openels-container.cnf
-COPY LICENSE.GPLv2 /usr/share/doc/openels/LICENSE.GPLv2
-COPY SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
-    && ln -sf /usr/local/bin/docker-entrypoint.sh /entrypoint.sh
+COPY --chmod=0644 conf.d/99-openels-container.cnf /etc/mysql/mysql.conf.d/99-openels-container.cnf
+COPY --chmod=0644 LICENSE.GPLv2 /usr/share/doc/openels/LICENSE.GPLv2
+COPY --chmod=0644 SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN ln -sf /usr/local/bin/docker-entrypoint.sh /entrypoint.sh
 
 VOLUME ["/var/lib/mysql"]
 

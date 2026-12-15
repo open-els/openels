@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 import re
+import stat
 from pathlib import Path
 
 import httpx
@@ -11,6 +13,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from openels.cli import build_parser
 from openels.models import (
     RECIPE_ADAPTER,
     MysqlRecipe,
@@ -29,6 +32,7 @@ from openels.sbom_vex import (
     parse_dpkg_inspection_tsv,
 )
 from openels.verify_source import (
+    _assert_allowed_response_url,
     _safe_dest_path,
     parse_dsc_metadata,
     parse_dsc_sha256_checksums,
@@ -36,11 +40,14 @@ from openels.verify_source import (
     parse_sources_index_checksums,
 )
 from openels.watch import (
+    BaseImageUpdate,
+    BaseWatchReport,
     MysqlWatchResult,
     RuntimePhpWatchResult,
     WatchReport,
     _parse_ubuntu_cve_release_status,
     _public_headers,
+    apply_base_report,
     apply_watch_report,
     compare_deb_versions,
     format_mysql_immutable_tag,
@@ -77,14 +84,28 @@ def test_rendered_files_have_zero_drift(repo_root: Path) -> None:
 def test_rendered_php_dockerfiles_enforce_clause4_and_hardened_patching(repo_root: Path) -> None:
     for df in sorted((repo_root / "images" / "runtime-php").rglob("Dockerfile")):
         content = df.read_text(encoding="utf-8")
-        # Must never expose overridable ARG UPSTREAM_COMMIT that could drift from metadata
-        assert "ARG UPSTREAM_COMMIT" not in content
+        # Must never expose overridable build ARGs that could drift from baked-in OCI labels
+        for forbidden_arg in ("ARG UPSTREAM_COMMIT", "ARG DEBIAN_SNAPSHOT"):
+            assert forbidden_arg not in content
         # Title/description must follow "OpenELS for PHP" ('Foo for PHP' allowlist)
         assert 'org.opencontainers.image.title="OpenELS for PHP ' in content
         assert not re.search(r'org\.opencontainers\.image\.title="PHP\b', content)
-        # Any patch invocation must be non-interactive and zero-fuzz
+        assert "COPY --chmod=0755" in content
+        assert "COPY --chmod=0644" in content
+        # Any patch invocation must be non-interactive, zero-fuzz, and series-scoped
         if "patch -p1" in content:
             assert "patch -p1 --batch --forward --fuzz=0" in content
+            assert "COPY --chmod=0644 common/patches/ " not in content
+        # Apache docroot must be 0755 (never world-writable 1777)
+        if df.parent.name == "apache":
+            assert "chmod 0755 /var/www/html" in content
+            assert 'for dir in "$APACHE_LOCK_DIR" "$APACHE_RUN_DIR" "$APACHE_LOG_DIR" /var/www/html' not in content
+
+    mysql_df = (repo_root / "images" / "mysql" / "8.0" / "Dockerfile").read_text(encoding="utf-8")
+    assert "ARG APT_SNAPSHOT" not in mysql_df
+    assert "ARG MYSQL_PKG_VERSION" not in mysql_df
+    assert "COPY --chmod=0755 docker-entrypoint.sh" in mysql_df
+    assert "COPY --chmod=0644 conf.d/99-openels-container.cnf" in mysql_df
 
 
 def test_php_license_clause4_rejects_invalid_php_names_without_permission(repo_root: Path) -> None:
@@ -340,7 +361,8 @@ def test_custom_spdx_merge_and_openvex_generation(repo_root: Path) -> None:
     assert by_id["GHSA-1111-2222-3333"]["status"] == "fixed"
     assert by_id["GHSA-4444-5555-6666"]["status"] == "under_investigation"
     assert by_id["CVE-2026-99999"]["status"] == "not_affected"
-    assert by_id["CVE-2026-99999"]["justification"] == "vulnerable_code_not_present"
+    assert "justification" not in by_id["CVE-2026-99999"]
+    assert "not-affected" in by_id["CVE-2026-99999"]["impact_statement"]
     # Verify percent-encoding of repository_url qualifier in product @id
     assert "repository_url=ghcr.io%2Fopen-els" in by_id["GHSA-1111-2222-3333"]["products"][0]["@id"]
 
@@ -429,6 +451,7 @@ def test_watch_apply_refuses_traversal_and_is_atomic_on_force_push(
             branch="PHP-8.1-security-backports",
             current_commit="8acdc6cbe21d989693173fd31f214a46e8d053c5",
             latest_commit="f" * 40,
+            evaluated_commit="f" * 40,
             commit_date="2026-12-16T00:00:00Z",
             patch_level="sec20261216",
             update_available=True,
@@ -450,6 +473,7 @@ def test_watch_apply_refuses_traversal_and_is_atomic_on_force_push(
                 series="8.0",
                 current_version="8.0.46-0ubuntu0.24.04.6",
                 latest_version="8.0.46-0ubuntu0.24.04.7",
+                evaluated_version="8.0.46-0ubuntu0.24.04.7",
                 update_available=True,
                 component="main",
                 date_published="2026-12-16T00:00:00+00:00",
@@ -477,6 +501,7 @@ def test_watch_apply_refuses_traversal_and_is_atomic_on_force_push(
                 branch="PHP-8.1-security-backports",
                 current_commit="8acdc6cbe21d989693173fd31f214a46e8d053c5",
                 latest_commit="f" * 40,
+                evaluated_commit="f" * 40,
                 commit_date="2026-12-16T00:00:00Z",
                 patch_level="sec20261216",
                 update_available=True,
@@ -489,3 +514,348 @@ def test_watch_apply_refuses_traversal_and_is_atomic_on_force_push(
         apply_watch_report(tmp_path, report)
     # Atomic guarantee: mysql/8.0.yaml remains byte-identical on disk
     assert (mysql_dir / "8.0.yaml").read_text(encoding="utf-8") == orig_mysql_text
+
+
+def test_openvex_cli_rejects_mismatched_evaluated_version_commit_missing_series_and_bad_variant(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    parser = build_parser()
+    syft_path = tmp_path / "syft.spdx.json"
+    syft_path.write_text(
+        json.dumps(
+            {
+                "spdxVersion": "SPDX-2.3",
+                "SPDXID": "SPDXRef-DOCUMENT",
+                "documentDescribes": ["SPDXRef-Image"],
+                "packages": [],
+                "relationships": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    digest = "sha256:" + "a" * 64
+    out_spdx = tmp_path / "out.spdx.json"
+    out_vex = tmp_path / "out.openvex.json"
+
+    # 1. MySQL watch report evaluated against newer .7 must be rejected for .6 recipe (P0-1)
+    stale_mysql_report = tmp_path / "watch-mysql-ahead.json"
+    stale_mysql_report.write_text(
+        json.dumps(
+            WatchReport(
+                checked_at="2026-12-15T00:00:00Z",
+                mysql=[
+                    MysqlWatchResult(
+                        recipe_path="recipes/mysql/8.0.yaml",
+                        series="8.0",
+                        current_version="8.0.46-0ubuntu0.24.04.6",
+                        latest_version="8.0.46-0ubuntu0.24.04.7",
+                        evaluated_version="8.0.46-0ubuntu0.24.04.7",
+                        update_available=True,
+                        component="main",
+                        date_published="2026-12-16T00:00:00+00:00",
+                        changelog_url="https://changelogs.ubuntu.com/changelogs/pool/main/m/mysql-8.0/mysql-8.0_8.0.46-0ubuntu0.24.04.7/changelog",
+                        post_eol_cves=["CVE-2026-99999"],
+                        verified_fixed_cves=["CVE-2026-99999"],
+                    )
+                ],
+            ).model_dump()
+        ),
+        encoding="utf-8",
+    )
+    args = parser.parse_args(
+        [
+            "sbom-vex",
+            "--recipe",
+            str(repo_root / "recipes/mysql/8.0.yaml"),
+            "--image-ref",
+            "ghcr.io/open-els/mysql-compat:8.0",
+            "--image-digest",
+            digest,
+            "--syft-spdx",
+            str(syft_path),
+            "--watch-report",
+            str(stale_mysql_report),
+            "--out-spdx",
+            str(out_spdx),
+            "--out-vex",
+            str(out_vex),
+        ]
+    )
+    with pytest.raises(ValueError, match="does not match recipe package_version"):
+        args.func(args)
+    assert not out_spdx.exists() and not out_vex.exists()
+
+    # 2. PHP watch report evaluated against newer HEAD commit must be rejected for pinned recipe (P0-1)
+    php_recipe = load_recipe(repo_root / "recipes/runtime-php/8.1.yaml")
+    assert isinstance(php_recipe, RuntimePhpRecipe)
+    stale_php_report = tmp_path / "watch-php-ahead.json"
+    stale_php_report.write_text(
+        json.dumps(
+            WatchReport(
+                checked_at="2026-12-15T00:00:00Z",
+                runtime_php=[
+                    RuntimePhpWatchResult(
+                        recipe_path="recipes/runtime-php/8.1.yaml",
+                        series="8.1",
+                        branch=php_recipe.upstream.branch,
+                        current_commit=php_recipe.upstream.commit,
+                        latest_commit="b" * 40,
+                        evaluated_commit="b" * 40,
+                        commit_date="2026-12-16T00:00:00Z",
+                        patch_level="sec20261216",
+                        update_available=True,
+                        ancestor_status="ahead",
+                        history_rewritten=False,
+                        ghsa_ids=["GHSA-1111-2222-3333"],
+                        verified_advisory_ids=["GHSA-1111-2222-3333"],
+                    )
+                ],
+            ).model_dump()
+        ),
+        encoding="utf-8",
+    )
+    args_php = parser.parse_args(
+        [
+            "sbom-vex",
+            "--recipe",
+            str(repo_root / "recipes/runtime-php/8.1.yaml"),
+            "--image-ref",
+            "ghcr.io/open-els/els-for-php:8.1-fpm",
+            "--image-digest",
+            digest,
+            "--variant",
+            "fpm",
+            "--syft-spdx",
+            str(syft_path),
+            "--watch-report",
+            str(stale_php_report),
+            "--out-spdx",
+            str(out_spdx),
+            "--out-vex",
+            str(out_vex),
+        ]
+    )
+    with pytest.raises(ValueError, match="does not match recipe commit"):
+        args_php.func(args_php)
+
+    # 3. Watch report missing target series must fail closed (P2-5)
+    empty_report = tmp_path / "watch-empty.json"
+    empty_report.write_text(
+        json.dumps(WatchReport(checked_at="2026-12-15T00:00:00Z").model_dump()),
+        encoding="utf-8",
+    )
+    args_missing = parser.parse_args(
+        [
+            "sbom-vex",
+            "--recipe",
+            str(repo_root / "recipes/runtime-php/8.1.yaml"),
+            "--image-ref",
+            "ghcr.io/open-els/els-for-php:8.1-fpm",
+            "--image-digest",
+            digest,
+            "--variant",
+            "fpm",
+            "--syft-spdx",
+            str(syft_path),
+            "--watch-report",
+            str(empty_report),
+            "--out-spdx",
+            str(out_spdx),
+            "--out-vex",
+            str(out_vex),
+        ]
+    )
+    with pytest.raises(ValueError, match="contains no matching entry"):
+        args_missing.func(args_missing)
+
+    # 4. Invalid --variant rejected (P2-5)
+    args_bad_var = parser.parse_args(
+        [
+            "sbom-vex",
+            "--recipe",
+            str(repo_root / "recipes/runtime-php/8.1.yaml"),
+            "--image-ref",
+            "ghcr.io/open-els/els-for-php:8.1-evil",
+            "--image-digest",
+            digest,
+            "--variant",
+            "evil",
+            "--syft-spdx",
+            str(syft_path),
+            "--out-spdx",
+            str(out_spdx),
+            "--out-vex",
+            str(out_vex),
+        ]
+    )
+    with pytest.raises(ValueError, match="Invalid --variant"):
+        args_bad_var.func(args_bad_var)
+
+
+def test_same_day_php_commit_bumps_revision_and_preserves_file_mode(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    php_dir = tmp_path / "recipes" / "runtime-php"
+    php_dir.mkdir(parents=True)
+    src_recipe = repo_root / "recipes/runtime-php/8.1.yaml"
+    target = php_dir / "8.1.yaml"
+    target.write_text(src_recipe.read_text(encoding="utf-8"), encoding="utf-8")
+    current = load_recipe(target)
+    assert isinstance(current, RuntimePhpRecipe)
+
+    # Same UTC day second upstream commit -> patch_level identical, revision MUST increment instead of resetting to 1
+    same_day_report = WatchReport(
+        checked_at="2026-12-15T00:00:00Z",
+        runtime_php=[
+            RuntimePhpWatchResult(
+                recipe_path="recipes/runtime-php/8.1.yaml",
+                series="8.1",
+                branch=current.upstream.branch,
+                current_commit=current.upstream.commit,
+                latest_commit="e" * 40,
+                evaluated_commit="e" * 40,
+                commit_date=current.upstream.commit_date,
+                patch_level=current.upstream.patch_level,
+                update_available=True,
+                ancestor_status="ahead",
+                history_rewritten=False,
+            )
+        ],
+    )
+    updated = apply_watch_report(tmp_path, same_day_report)
+    assert updated == [target]
+    after = load_recipe(target)
+    assert isinstance(after, RuntimePhpRecipe)
+    assert after.revision == current.revision + 1
+    assert after.tags.immutable_template.endswith(f"-r{current.revision + 1}")
+    assert after.tags.immutable_template != current.tags.immutable_template
+    # Atomic write preserves 0644 mode (not 0600 from mkstemp)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+    # Re-applying the same stale report must fail closed (P2-3)
+    with pytest.raises(ValueError, match="Stale watch report"):
+        apply_watch_report(tmp_path, same_day_report)
+
+
+def test_mysql_eol_baseline_exact_header_avoids_version_prefix_collision(repo_root: Path) -> None:
+    recipe = load_recipe(repo_root / "recipes/mysql/8.0.yaml")
+    assert isinstance(recipe, MysqlRecipe)
+
+    # Changelog has .20 at top (prefix-matching .2!) and exact .2 baseline below
+    fake_changelog = (
+        "mysql-8.0 (8.0.46-0ubuntu0.24.04.20) noble-security; urgency=medium\n\n"
+        "  * SECURITY UPDATE: fix CVE-2026-88888 via debian/patches/CVE-2026-88888.patch\n\n"
+        " -- Ubuntu Security Team <security@ubuntu.com>  Mon, 15 Dec 2026 12:00:00 +0000\n\n"
+        "mysql-8.0 (8.0.46-0ubuntu0.24.04.2) noble-security; urgency=medium\n\n"
+        "  * Pre-EOL baseline CVE-2025-00001\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "changelogs.ubuntu.com":
+            return httpx.Response(200, text=fake_changelog)
+        if request.url.host == "ubuntu.com":
+            return httpx.Response(
+                200,
+                json={
+                    "priority": "high",
+                    "notices": [{"id": "USN-9999-1"}],
+                    "packages": [
+                        {
+                            "name": "mysql-8.0",
+                            "statuses": [
+                                {
+                                    "release_codename": "noble",
+                                    "status": "released",
+                                    "description": "8.0.46-0ubuntu0.24.04.6",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected URL: {request.url}")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = watch_mysql_recipe(
+        client, "recipes/mysql/8.0.yaml", recipe, cross_check_limit=10, pinned_only=True
+    )
+    assert res.evaluated_version == recipe.upstream.package_version
+    assert res.post_eol_cves == ["CVE-2026-88888"]
+    assert res.verified_fixed_cves == ["CVE-2026-88888"]
+    assert res.security_patches == ["CVE-2026-88888.patch"]
+
+
+def test_models_hardening_base_repo_allowlist_label_injection_org_clause4_and_redirect_check(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    raw_mysql = yaml.safe_load((repo_root / "recipes/mysql/8.0.yaml").read_text(encoding="utf-8"))
+    raw_php = yaml.safe_load((repo_root / "recipes/runtime-php/8.1.yaml").read_text(encoding="utf-8"))
+
+    # 1. Untrusted base image repo rejected directly in Pydantic schema (enforced by openels validate)
+    bad_base = copy.deepcopy(raw_mysql)
+    bad_base["base_image"]["repository"] = "docker.io/evil/ubuntu"
+    with pytest.raises(ValidationError, match="allowed official base image repos"):
+        RECIPE_ADAPTER.validate_python(bad_base)
+
+    # 2. Dockerfile LABEL injection via provider/maintenance_note rejected (P2-2)
+    bad_provider = copy.deepcopy(raw_mysql)
+    bad_provider["upstream"]["provider"] = 'Ubuntu"\nRUN curl evil.example'
+    with pytest.raises(ValidationError, match="single-line text"):
+        RECIPE_ADAPTER.validate_python(bad_provider)
+
+    # 3. Missing eol_baseline_version rejected (no implicit 8.0 default, P2-8)
+    missing_baseline = copy.deepcopy(raw_mysql)
+    del missing_baseline["upstream"]["eol_baseline_version"]
+    with pytest.raises(ValidationError):
+        RECIPE_ADAPTER.validate_python(missing_baseline)
+
+    # 4. PHP Clause 4 checks org as well as image_repo (P2-8)
+    bad_org = copy.deepcopy(raw_php)
+    bad_org["org"] = "php-community"
+    with pytest.raises(ValidationError, match="PHP License 3.01 Clause 4"):
+        RECIPE_ADAPTER.validate_python(bad_org)
+
+    # 5. Stale BaseWatchReport rejected by apply_base_report (P2-3)
+    mysql_dir = tmp_path / "recipes" / "mysql"
+    mysql_dir.mkdir(parents=True)
+    (mysql_dir / "8.0.yaml").write_text(
+        (repo_root / "recipes/mysql/8.0.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    stale_base = BaseWatchReport(
+        checked_at="2026-12-15T00:00:00Z",
+        updates=[
+            BaseImageUpdate(
+                recipe_path="recipes/mysql/8.0.yaml",
+                repository="docker.io/library/ubuntu",
+                tag="24.04",
+                current_digest="sha256:" + "0" * 64,
+                latest_digest="sha256:" + "1" * 64,
+                current_snapshot="20261214T120000Z",
+                proposed_snapshot="20261215T120000Z",
+                update_available=True,
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match="Stale or mismatched BaseWatchReport"):
+        apply_base_report(tmp_path, stale_base)
+
+    # 6. Redirect host/scheme re-verification rejects untrusted final URL (P2-1)
+    bad_resp = httpx.Response(200, request=httpx.Request("GET", "http://archive.ubuntu.com/file"))
+    with pytest.raises(ValueError, match="Disallowed redirect target"):
+        _assert_allowed_response_url(bad_resp)
+    bad_host = httpx.Response(200, request=httpx.Request("GET", "https://evil.example/file"))
+    with pytest.raises(ValueError, match="Disallowed redirect target"):
+        _assert_allowed_response_url(bad_host)
+
+    # 7. Debian GPL manifest includes both debian and debian-security snapshot pool URLs (P2-6)
+    php_recipe = load_recipe(repo_root / "recipes/runtime-php/8.1.yaml")
+    manifest = build_gpl_source_manifest(
+        recipe=php_recipe,
+        recipe_rel_path="recipes/runtime-php/8.1.yaml",
+        image_ref="ghcr.io/open-els/els-for-php:8.1-cli",
+        image_digest="sha256:" + "a" * 64,
+        packages=parse_dpkg_inspection_tsv("libc6:amd64\tglibc\t2.36-9+deb12u9\t2.36-9+deb12u9\t1\n"),
+    )
+    urls = manifest["gpl_lgpl_source_packages"][0]["snapshot_pool_urls"]
+    assert any("archive/debian/" in u for u in urls)
+    assert any("archive/debian-security/" in u for u in urls)

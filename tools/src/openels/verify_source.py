@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import lzma
+import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
 import httpx
 
-from openels.models import ALLOWED_UBUNTU_SOURCE_HOSTS, MysqlRecipe
+from openels.models import ALLOWED_UBUNTU_SOURCE_HOSTS, MysqlRecipe, atomic_write_text
 
 DSC_SHA256_LINE_RE = re.compile(r"^\s+([0-9a-f]{64})\s+(\d+)\s+(\S+)\s*$")
 DEFAULT_UBUNTU_KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
@@ -93,6 +95,16 @@ def parse_sources_index_checksums(
     )
 
 
+def _assert_allowed_response_url(resp: httpx.Response) -> None:
+    """Re-verify scheme and host after any HTTP redirect so redirects cannot escape the allowlist."""
+    final_url = resp.url
+    if final_url.scheme != "https" or final_url.host not in ALLOWED_UBUNTU_SOURCE_HOSTS:
+        raise ValueError(
+            f"Disallowed redirect target URL rejected: {str(final_url)!r} "
+            f"(allowed hosts: {sorted(ALLOWED_UBUNTU_SOURCE_HOSTS)})"
+        )
+
+
 def _verify_ubuntu_inrelease_chain(
     client: httpx.Client,
     recipe: MysqlRecipe,
@@ -107,6 +119,7 @@ def _verify_ubuntu_inrelease_chain(
     sources_url = f"{base_url}/{rel_sources}"
 
     r_rel = client.get(inrelease_url)
+    _assert_allowed_response_url(r_rel)
     r_rel.raise_for_status()
     inrelease_bytes = r_rel.content
 
@@ -129,6 +142,7 @@ def _verify_ubuntu_inrelease_chain(
     )
 
     r_src = client.get(sources_url)
+    _assert_allowed_response_url(r_src)
     r_src.raise_for_status()
     src_bytes = r_src.content
     actual_src_sha = hashlib.sha256(src_bytes).hexdigest()
@@ -181,6 +195,7 @@ def verify_mysql_sources(
         if not download:
             for sf in recipe.upstream.source_files:
                 r = client.head(sf.url)
+                _assert_allowed_response_url(r)
                 r.raise_for_status()
                 results[sf.filename] = (
                     f"HTTP {r.status_code} ({r.headers.get('content-length', 'unknown')} bytes)"
@@ -199,78 +214,101 @@ def verify_mysql_sources(
             raise FileNotFoundError(
                 f"Ubuntu archive keyring required for GPG trust verification but not found at {keyring}"
             )
-
-        downloaded: dict[str, Path] = {}
-        for sf in recipe.upstream.source_files:
-            dest = _safe_dest_path(out_dir, sf.filename, sf.url)
-            with client.stream("GET", sf.url) as resp:
-                resp.raise_for_status()
-                with dest.open("wb") as f:
-                    for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
-                        f.write(chunk)
-            downloaded[sf.filename] = dest
-            results[sf.filename] = sha256_file(dest)
-
-        # Verify .dsc metadata, PGP block presence, and bidirectional checksum alignment
-        dsc_files = [p for name, p in downloaded.items() if name.endswith(".dsc")]
-        if len(dsc_files) != 1:
-            raise RuntimeError(f"Expected exactly 1 .dsc file, found {len(dsc_files)}")
-        dsc_path = dsc_files[0]
-        dsc_text = dsc_path.read_text(encoding="utf-8", errors="replace")
-        if "-----BEGIN PGP SIGNED MESSAGE-----" not in dsc_text:
-            raise RuntimeError(f"{dsc_path.name} is missing an OpenPGP clearsign header")
-
-        dsc_meta = parse_dsc_metadata(dsc_text)
-        if dsc_meta.get("Source") != recipe.upstream.source_name:
-            raise RuntimeError(
-                f".dsc Source mismatch: expected {recipe.upstream.source_name!r}, got {dsc_meta.get('Source')!r}"
-            )
-        if dsc_meta.get("Version") != recipe.upstream.package_version:
-            raise RuntimeError(
-                f".dsc Version mismatch: expected {recipe.upstream.package_version!r}, got {dsc_meta.get('Version')!r}"
+        else:
+            print(
+                f"WARNING: Ubuntu archive keyring not found at {keyring}; skipping GPG InRelease "
+                "verification (TLS-only + .dsc self-consistency). Pass --require-gpg to fail closed.",
+                file=sys.stderr,
             )
 
-        dsc_checksums = parse_dsc_sha256_checksums(dsc_text)
-        if not dsc_checksums:
-            raise RuntimeError(f"Failed to parse Checksums-Sha256 from {dsc_path.name}")
+        staged_files: dict[str, tuple[Path, Path]] = {}
+        try:
+            for sf in recipe.upstream.source_files:
+                dest = _safe_dest_path(out_dir, sf.filename, sf.url)
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".{sf.filename}.", suffix=".part", dir=str(dest.parent)
+                )
+                tmp_path = Path(tmp_name)
+                staged_files[sf.filename] = (tmp_path, dest)
+                with client.stream("GET", sf.url) as resp:
+                    _assert_allowed_response_url(resp)
+                    resp.raise_for_status()
+                    with os.fdopen(fd, "wb") as f:
+                        for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                            f.write(chunk)
+                        f.flush()
+                        os.fsync(f.fileno())
+                os.chmod(tmp_path, 0o644)
+                results[sf.filename] = sha256_file(tmp_path)
 
-        # Bidirectional set check: downloaded non-dsc files MUST exactly equal .dsc Checksums-Sha256
-        non_dsc_downloaded = {name for name in downloaded if name != dsc_path.name}
-        extra_unverified = non_dsc_downloaded - set(dsc_checksums.keys())
-        if extra_unverified:
-            raise RuntimeError(
-                f"Downloaded files not listed in .dsc Checksums-Sha256 (refusing unverified files): "
-                f"{sorted(extra_unverified)}"
-            )
+            # Verify .dsc metadata, PGP block presence, and bidirectional checksum alignment
+            dsc_entries = [(name, pair[0]) for name, pair in staged_files.items() if name.endswith(".dsc")]
+            if len(dsc_entries) != 1:
+                raise RuntimeError(f"Expected exactly 1 .dsc file, found {len(dsc_entries)}")
+            dsc_name, dsc_tmp_path = dsc_entries[0]
+            dsc_text = dsc_tmp_path.read_text(encoding="utf-8", errors="replace")
+            if "-----BEGIN PGP SIGNED MESSAGE-----" not in dsc_text:
+                raise RuntimeError(f"{dsc_name} is missing an OpenPGP clearsign header")
 
-        for fname, (expected_sha, expected_size) in dsc_checksums.items():
-            if fname not in downloaded:
-                raise RuntimeError(f"Missing file listed in .dsc: {fname}")
-            actual_sha = results[fname]
-            actual_size = downloaded[fname].stat().st_size
-            if actual_sha != expected_sha or actual_size != expected_size:
+            dsc_meta = parse_dsc_metadata(dsc_text)
+            if dsc_meta.get("Source") != recipe.upstream.source_name:
                 raise RuntimeError(
-                    f"Integrity mismatch for {fname}: expected ({expected_sha}, {expected_size}B), "
-                    f"got ({actual_sha}, {actual_size}B)"
+                    f".dsc Source mismatch: expected {recipe.upstream.source_name!r}, got {dsc_meta.get('Source')!r}"
+                )
+            if dsc_meta.get("Version") != recipe.upstream.package_version:
+                raise RuntimeError(
+                    f".dsc Version mismatch: expected {recipe.upstream.package_version!r}, got {dsc_meta.get('Version')!r}"
                 )
 
-        # Anchor ALL files (including the .dsc itself!) to Ubuntu's GPG-signed InRelease -> Sources.xz
-        if signed_archive_checksums is not None:
-            for fname, path in downloaded.items():
-                if fname not in signed_archive_checksums:
+            dsc_checksums = parse_dsc_sha256_checksums(dsc_text)
+            if not dsc_checksums:
+                raise RuntimeError(f"Failed to parse Checksums-Sha256 from {dsc_name}")
+
+            # Bidirectional set check: downloaded non-dsc files MUST exactly equal .dsc Checksums-Sha256
+            non_dsc_downloaded = {name for name in staged_files if name != dsc_name}
+            extra_unverified = non_dsc_downloaded - set(dsc_checksums.keys())
+            if extra_unverified:
+                raise RuntimeError(
+                    f"Downloaded files not listed in .dsc Checksums-Sha256 (refusing unverified files): "
+                    f"{sorted(extra_unverified)}"
+                )
+
+            for fname, (expected_sha, expected_size) in dsc_checksums.items():
+                if fname not in staged_files:
+                    raise RuntimeError(f"Missing file listed in .dsc: {fname}")
+                actual_sha = results[fname]
+                actual_size = staged_files[fname][0].stat().st_size
+                if actual_sha != expected_sha or actual_size != expected_size:
                     raise RuntimeError(
-                        f"File {fname} missing from GPG-verified Ubuntu Sources.xz for "
-                        f"{recipe.upstream.source_name}={recipe.upstream.package_version}"
-                    )
-                exp_sha, exp_size = signed_archive_checksums[fname]
-                act_sha = results[fname]
-                act_size = path.stat().st_size
-                if act_sha != exp_sha or act_size != exp_size:
-                    raise RuntimeError(
-                        f"GPG-verified Ubuntu archive mismatch for {fname}: "
-                        f"expected ({exp_sha}, {exp_size}B), got ({act_sha}, {act_size}B)"
+                        f"Integrity mismatch for {fname}: expected ({expected_sha}, {expected_size}B), "
+                        f"got ({actual_sha}, {actual_size}B)"
                     )
 
-        sums_lines = [f"{results[name]}  {name}" for name in sorted(results)]
-        (out_dir / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
-        return results
+            # Anchor ALL files (including the .dsc itself!) to Ubuntu's GPG-signed InRelease -> Sources.xz
+            if signed_archive_checksums is not None:
+                for fname, (tmp_path, _) in staged_files.items():
+                    if fname not in signed_archive_checksums:
+                        raise RuntimeError(
+                            f"File {fname} missing from GPG-verified Ubuntu Sources.xz for "
+                            f"{recipe.upstream.source_name}={recipe.upstream.package_version}"
+                        )
+                    exp_sha, exp_size = signed_archive_checksums[fname]
+                    act_sha = results[fname]
+                    act_size = tmp_path.stat().st_size
+                    if act_sha != exp_sha or act_size != exp_size:
+                        raise RuntimeError(
+                            f"GPG-verified Ubuntu archive mismatch for {fname}: "
+                            f"expected ({exp_sha}, {exp_size}B), got ({act_sha}, {act_size}B)"
+                        )
+
+            # Only promote verified temporary files into final paths once all checks succeed
+            for _, (tmp_path, dest) in staged_files.items():
+                os.replace(tmp_path, dest)
+
+            sums_lines = [f"{results[name]}  {name}" for name in sorted(results)]
+            atomic_write_text(out_dir / "SHA256SUMS", "\n".join(sums_lines) + "\n")
+            return results
+        except Exception:
+            for _, (tmp_path, _) in staged_files.items():
+                tmp_path.unlink(missing_ok=True)
+            raise

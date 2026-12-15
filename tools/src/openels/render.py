@@ -6,7 +6,13 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from openels.models import MysqlRecipe, RuntimePhpRecipe, load_all_recipes
+from openels.models import (
+    MysqlRecipe,
+    RuntimePhpRecipe,
+    atomic_write_text,
+    load_all_recipes,
+    validate_repo_references,
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,7 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
     runtime_env = _make_jinja_env(repo_root / "images" / "runtime-php" / "templates")
 
     for recipe_path, recipe in load_all_recipes(repo_root):
+        validate_repo_references(repo_root, recipe)
         rel_recipe = recipe_path.relative_to(repo_root).as_posix()
 
         if isinstance(recipe, MysqlRecipe):
@@ -145,6 +152,7 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                 known_limitations = [
                     "Built against Debian 12 OpenSSL 3.0 using two SHA256-pinned Debian Salsa compatibility patches (minimal OpenSSL 3.0 patch + bug 79589 EOF patch) because full legacy OpenSSL 3 patchsets conflict with newer remicollet security backports.",
                     "OpenSSL 3 default security policy disables legacy ciphers/protocols (RC4, Blowfish, RC2-40-CBC, TLS 1.0/1.1) unless a custom OPENSSL_CONF enables the legacy provider.",
+                    "Bug-79589 compatibility patch sets SSL_OP_IGNORE_UNEXPECTED_EOF on OpenSSL 3 streams (matching upstream PHP 8.1.7+ default behavior for legacy peer compatibility), which means unexpected TLS EOF truncation is not treated as a fatal stream error.",
                     "Known minimal-patch limitation verified in Phase 0 PHPT testing: openssl_pkey_get_details() returns an empty array for raw EC private key component 'd' (ecc.phpt). Modern TLS 1.3, AES-256-GCM, RSA-2048/CSR/X509, curl HTTPS, and PDO MySQL TLS 1.3 are tested and supported.",
                 ]
 
@@ -224,7 +232,6 @@ def render_all(repo_root: Path, check_only: bool = False) -> list[Path]:
         if existing != artifact.content:
             changed_or_drifted.append(artifact.path)
             if not check_only:
-                artifact.path.parent.mkdir(parents=True, exist_ok=True)
-                artifact.path.write_text(artifact.content, encoding="utf-8")
+                atomic_write_text(artifact.path, artifact.content)
 
     return changed_or_drifted

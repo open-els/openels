@@ -1,2 +1,2 @@
-# ShellCheck configuration for OpenELS scripts (SC2155 kept enabled to catch masked exit codes)
-disable=SC1091,SC2034
+# ShellCheck configuration for OpenELS scripts (SC2155 and SC2034 kept enabled; file-local disables used where needed)
+disable=SC1091

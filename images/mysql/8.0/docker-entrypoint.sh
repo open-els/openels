@@ -56,6 +56,7 @@ _is_sourced() {
 }
 
 docker_process_init_files() {
+	# shellcheck disable=SC2034  # exported for sourced /docker-entrypoint-initdb.d/*.sh scripts
 	mysql=( docker_process_sql )
 
 	echo
@@ -163,24 +164,38 @@ openels_guard_legacy_57_datadir() {
 	fi
 }
 
+# Normalize an already-absolute path (collapsing duplicate/trailing slashes)
+openels_normalize_path() {
+	local p="$1"
+	if [ -z "$p" ]; then
+		return 0
+	fi
+	if command -v realpath >/dev/null 2>&1; then
+		realpath -m -- "$p"
+		return 0
+	fi
+	while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do
+		p="${p%/}"
+	done
+	printf '%s\n' "$p"
+}
+
 # Guard against unsafe relative or top-level system paths before mkdir/chown
 openels_is_safe_mysql_dir() {
 	local candidate="$1"
 	case "$candidate" in
-		''|/*) ;;
+		'') return 1 ;;
+		/*) ;;
 		*) return 1 ;;
 	esac
-	# Strip trailing slashes (except root '/')
-	while [ "$candidate" != "/" ] && [ "${candidate%/}" != "$candidate" ]; do
-		candidate="${candidate%/}"
-	done
 	case "$candidate" in
-		'/'|'.'|'..'|'/var'|'/var/run'|'/var/lib'|'/var/log'|'/etc'|'/usr'|'/bin'|'/sbin'|'/lib'|'/lib64'|'/proc'|'/sys'|'/dev'|'/tmp'|'/run'|'/home'|'/root')
+		*/../*|*/..)
 			return 1
 			;;
 	esac
+	candidate="$(openels_normalize_path "$candidate")"
 	case "$candidate" in
-		*/../*|*/..|../*)
+		'/'|'/var'|'/var/run'|'/var/lib'|'/var/log'|'/var/www'|'/var/cache'|'/etc'|'/usr'|'/usr/local'|'/bin'|'/sbin'|'/lib'|'/lib64'|'/proc'|'/sys'|'/dev'|'/tmp'|'/run'|'/home'|'/root'|'/opt'|'/srv'|'/mnt'|'/boot')
 			return 1
 			;;
 	esac
@@ -190,19 +205,28 @@ openels_is_safe_mysql_dir() {
 docker_create_db_directories() {
 	local user; user="$(id -u)"
 	local mysqlUid; mysqlUid="$(id -u mysql)"
-	local socketDir; socketDir="$(dirname "$SOCKET")"
+	local mysqlGid; mysqlGid="$(id -g mysql)"
+	local normDatadir socketDir
 
-	local -A dirs=()
-	if openels_is_safe_mysql_dir "$DATADIR"; then
-		dirs["$DATADIR"]=1
-	else
+	if ! openels_is_safe_mysql_dir "$DATADIR"; then
 		mysql_error "Refusing unsafe datadir path: '$DATADIR'"
 	fi
+	normDatadir="$(openels_normalize_path "$DATADIR")"
+	DATADIR="$normDatadir"
+
+	socketDir="$(dirname "$SOCKET")"
+	if openels_is_safe_mysql_dir "$socketDir"; then
+		socketDir="$(openels_normalize_path "$socketDir")"
+	fi
+
+	local -A dirs=()
+	local -A createdDirs=()
+	dirs["$normDatadir"]=1
 	if openels_is_safe_mysql_dir "$socketDir"; then
 		dirs["$socketDir"]=1
 	fi
 
-	local conf dir
+	local conf dir normDir
 	for conf in \
 		general-log-file \
 		keyring_file_data \
@@ -222,42 +246,60 @@ docker_create_db_directories() {
 			mysql_warn "Skipping relative or unsafe directory '$dir' derived from MySQL option '$conf' (will not mkdir/chown)."
 			continue
 		fi
-		dirs["$dir"]=1
+		normDir="$(openels_normalize_path "$dir")"
+		dirs["$normDir"]=1
 	done
 
-	mkdir -p "${!dirs[@]}"
+	local d
+	for d in "${!dirs[@]}"; do
+		if [ ! -d "$d" ]; then
+			mkdir -p "$d"
+			createdDirs["$d"]=1
+		fi
+	done
 
 	if [ "$user" = "0" ]; then
 		if [ -n "$DATABASE_ALREADY_EXISTS" ]; then
-			# Inspect existing datadir owner instead of blindly running recursive chown
-			local existingUid existingGid
-			existingUid="$(stat -c '%u' "$DATADIR/mysql")"
-			existingGid="$(stat -c '%g' "$DATADIR/mysql")"
-			if [ "$existingUid" != "$mysqlUid" ]; then
+			# Inspect BOTH datadir root and datadir/mysql owner instead of blindly running recursive chown
+			local rootUid rootGid existingUid existingGid
+			rootUid="$(stat -c '%u' "$normDatadir")"
+			rootGid="$(stat -c '%g' "$normDatadir")"
+			existingUid="$(stat -c '%u' "$normDatadir/mysql")"
+			existingGid="$(stat -c '%g' "$normDatadir/mysql")"
+			if [ "$existingUid" != "$mysqlUid" ] || [ "$rootUid" != "$mysqlUid" ]; then
 				if [ "${OPENELS_CHOWN_EXISTING_DATADIR:-0}" = "1" ]; then
-					mysql_warn "Existing datadir owned by ${existingUid}:${existingGid}; OPENELS_CHOWN_EXISTING_DATADIR=1 set, updating ownership to mysql (${mysqlUid})."
-					find "$DATADIR" \! -user mysql -exec chown --no-dereference mysql '{}' +
+					mysql_warn "Existing datadir owned by root=${rootUid}:${rootGid}, mysql/=${existingUid}:${existingGid}; OPENELS_CHOWN_EXISTING_DATADIR=1 set, updating ownership to mysql (${mysqlUid}:${mysqlGid})."
+					find "$normDatadir" \! -user mysql -exec chown --no-dereference mysql:mysql '{}' +
 				else
 					mysql_error <<-EOF
-						Existing data directory '$DATADIR/mysql' is owned by UID:GID ${existingUid}:${existingGid}, expected mysql UID ${mysqlUid}.
+						Existing data directory '$normDatadir' (root=${rootUid}:${rootGid}, mysql/=${existingUid}:${existingGid}) does not match expected mysql UID ${mysqlUid}.
 						(For example, Oracle 'mysql/mysql-server' images use UID 27, while official 'mysql:8.0' uses UID 999.)
 						Refusing blind recursive chown to protect read-only, NFS, or large production volumes.
 						Fix options:
 						  1. Run container with matching user: --user ${existingUid}:${existingGid}
-						  2. Explicitly chown on host: chown -R ${mysqlUid}:${mysqlUid} <datadir>
+						  2. Explicitly chown on host: chown -R ${mysqlUid}:${mysqlGid} <datadir>
 						  3. Or set OPENELS_CHOWN_EXISTING_DATADIR=1 to allow entrypoint chown.
 					EOF
 				fi
 			fi
-			# Ensure auxiliary non-datadir directories (socket, secure-file-priv, logs) are owned by mysql
-			local d
-			for d in "${!dirs[@]}"; do
-				if [ "$d" != "$DATADIR" ] && [ "$d" != "$socketDir" ]; then
-					find "$d" -maxdepth 1 \! -user mysql -exec chown --no-dereference mysql '{}' + 2>/dev/null || true
+			# Existing database: NEVER chown pre-existing auxiliary directories (such as mounted
+			# secure-file-priv or shared volumes). Only set ownership on brand-new dirs we just created.
+			for d in "${!createdDirs[@]}"; do
+				if [ "$d" != "$normDatadir" ] && [ "$d" != "$socketDir" ]; then
+					mysql_note "Setting ownership on newly created directory '$d' to mysql:mysql"
+					chown --no-dereference mysql:mysql "$d"
 				fi
 			done
 		else
-			find "${!dirs[@]}" \! -user mysql -exec chown --no-dereference mysql '{}' +
+			# Fresh database initialization: recursively own $DATADIR only; for auxiliary
+			# directories (e.g. secure-file-priv, custom logs), only own newly created directory nodes.
+			find "$normDatadir" \! -user mysql -exec chown --no-dereference mysql:mysql '{}' +
+			for d in "${!createdDirs[@]}"; do
+				if [ "$d" != "$normDatadir" ] && [ "$d" != "$socketDir" ]; then
+					mysql_note "Setting ownership on newly created directory '$d' to mysql:mysql"
+					chown --no-dereference mysql:mysql "$d"
+				fi
+			done
 		fi
 	fi
 }
