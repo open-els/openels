@@ -9,7 +9,6 @@
 FROM {{ recipe.base_image.repository }}:{{ recipe.base_image.tag }}@{{ recipe.base_image.digest }}
 
 ARG DEBIAN_SNAPSHOT={{ recipe.base_image.apt_snapshot }}
-ARG UPSTREAM_COMMIT={{ recipe.upstream.commit }}
 
 ENV PHPIZE_DEPS="\
     autoconf \
@@ -37,6 +36,7 @@ LABEL org.opencontainers.image.title="OpenELS for PHP {{ recipe.series }} ({{ va
       org.opencontainers.image.source="https://github.com/{{ recipe.org }}/openels" \
       org.opencontainers.image.version="{{ immutable_tag }}" \
       org.opencontainers.image.licenses="{{ recipe.licensing.primary_license }}" \
+      org.openels.licensing.scope="primary-runtime; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
       org.openels.upstream.repository="{{ recipe.upstream.repository }}" \
       org.openels.upstream.branch="{{ recipe.upstream.branch }}" \
       org.openels.upstream.commit="{{ recipe.upstream.commit }}" \
@@ -126,11 +126,12 @@ RUN set -eux; \
     cd /usr/src/php; \
     git init -q; \
     git remote add origin "{{ recipe.upstream.repository }}.git"; \
-    git fetch --depth 1 origin "${UPSTREAM_COMMIT}"; \
+    git fetch --depth 1 origin "{{ recipe.upstream.commit }}"; \
     git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "{{ recipe.upstream.commit }}"; \
 {% for p in recipe.upstream.extra_patches %}
     echo "{{ p.sha256 }}  /tmp/openels-patches/{{ p.file }}" | sha256sum -c -; \
-    patch -p1 < "/tmp/openels-patches/{{ p.file }}"; \
+    patch -p1 --batch --forward --fuzz=0 < "/tmp/openels-patches/{{ p.file }}"; \
 {% endfor %}
 {% if recipe.upstream.extra_patches %}
     cp /tmp/openels-patches/MANIFEST.json /usr/share/doc/openels/PATCH-MANIFEST.json; \

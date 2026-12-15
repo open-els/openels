@@ -11,10 +11,10 @@
 
 | Stack | Floating Tags | Immutable Tags (Recommended for Prod) | Upstream Security Source | Architectures |
 | --- | --- | --- | --- | --- |
-| **MySQL 8.0** *(compatible)* | `ghcr.io/open-els/mysql-compat:8.0`<br>`ghcr.io/open-els/mysql-compat:8.0-ubuntu24.04` | `ghcr.io/open-els/mysql-compat:8.0.46-ubuntu24.04.6-r1` | Canonical Ubuntu 24.04 LTS (`noble/main`, Standard Support through `2029-06`) | `linux/amd64`, `linux/arm64` |
-| **OpenELS for PHP 8.1** | `ghcr.io/open-els/els-for-php:8.1-cli`<br>`ghcr.io/open-els/els-for-php:8.1-fpm`<br>`ghcr.io/open-els/els-for-php:8.1-apache` | `ghcr.io/open-els/els-for-php:8.1.34-sec20261204-{cli,fpm,apache}-r1` | `remicollet/php-src-security` (`PHP-8.1-security-backports`, native OpenSSL 3) | `linux/amd64`, `linux/arm64` |
-| **OpenELS for PHP 8.0** | `ghcr.io/open-els/els-for-php:8.0-cli`<br>`ghcr.io/open-els/els-for-php:8.0-fpm`<br>`ghcr.io/open-els/els-for-php:8.0-apache` | `ghcr.io/open-els/els-for-php:8.0.30-sec20261204-{cli,fpm,apache}-r1` | `remicollet/php-src-security` (`PHP-8.0-security-backports`) + Debian Salsa OpenSSL 3 minimal patches | `linux/amd64`, `linux/arm64` |
-| **OpenELS for PHP 7.4** | `ghcr.io/open-els/els-for-php:7.4-cli`<br>`ghcr.io/open-els/els-for-php:7.4-fpm`<br>`ghcr.io/open-els/els-for-php:7.4-apache` | `ghcr.io/open-els/els-for-php:7.4.33-sec20261204-{cli,fpm,apache}-r1` | `remicollet/php-src-security` (`PHP-7.4-security-backports`) + Debian Salsa OpenSSL 3 minimal patches | `linux/amd64`, `linux/arm64` |
+| **MySQL 8.0** *(compatible)* | `ghcr.io/open-els/mysql-compat:8.0`<br>`ghcr.io/open-els/mysql-compat:8.0-ubuntu24.04` | `ghcr.io/open-els/mysql-compat:8.0.46-ubuntu24.04.6-r2` | Canonical Ubuntu 24.04 LTS (`noble/main`, Standard Support through `2029-06`) | `linux/amd64`, `linux/arm64` |
+| **OpenELS for PHP 8.1** | `ghcr.io/open-els/els-for-php:8.1-cli`<br>`ghcr.io/open-els/els-for-php:8.1-fpm`<br>`ghcr.io/open-els/els-for-php:8.1-apache` | `ghcr.io/open-els/els-for-php:8.1.34-sec20261204-{cli,fpm,apache}-r2` | `remicollet/php-src-security` (`PHP-8.1-security-backports`, native OpenSSL 3) | `linux/amd64`, `linux/arm64` |
+| **OpenELS for PHP 8.0** | `ghcr.io/open-els/els-for-php:8.0-cli`<br>`ghcr.io/open-els/els-for-php:8.0-fpm`<br>`ghcr.io/open-els/els-for-php:8.0-apache` | `ghcr.io/open-els/els-for-php:8.0.30-sec20261204-{cli,fpm,apache}-r1` | `remicollet/php-src-security` (`PHP-8.0-security-backports`) + 2 Debian Salsa OpenSSL 3 patches | `linux/amd64`, `linux/arm64` |
+| **OpenELS for PHP 7.4** | `ghcr.io/open-els/els-for-php:7.4-cli`<br>`ghcr.io/open-els/els-for-php:7.4-fpm`<br>`ghcr.io/open-els/els-for-php:7.4-apache` | `ghcr.io/open-els/els-for-php:7.4.33-sec20261204-{cli,fpm,apache}-r1` | `remicollet/php-src-security` (`PHP-7.4-security-backports`) + 2 Debian Salsa OpenSSL 3 patches | `linux/amd64`, `linux/arm64` |
 
 *(No cross-major `latest` tags are published to prevent accidental major-version upgrades.)*
 
@@ -55,8 +55,12 @@ gh attestation verify "oci://ghcr.io/open-els/mysql-compat@sha256:<DIGEST>" \
 
 ### OpenELS for PHP 7.4 / 8.0 / 8.1 (`ghcr.io/open-els/els-for-php:{7.4,8.0,8.1}-{cli,fpm,apache}`)
 - **Drop-in tested against official `php:{7.4,8.0,8.1}-{cli,fpm,apache}`**: Preserves `$PHPIZE_DEPS`, `/usr/local/etc/php`, `/usr/src/php.tar.xz` (patched source), `docker-php-entrypoint`, `docker-php-ext-install`, `docker-php-ext-enable`, `docker-php-ext-configure`, `docker-php-source`, `apache2-foreground` (`mpm_prefork`), and `pecl`.
-- **Single OpenSSL 3 ABI**: All binaries, Apache `mod_php` (`libphp*.so`), and compiled extensions link exclusively against Debian 12's maintained OpenSSL 3.0. For 7.4 and 8.0, only Ondřej Surý's minimal Debian Salsa OpenSSL 3 compatibility patches (SHA256-locked in `images/runtime-php/common/patches/MANIFEST.json`) are applied.
-- **Two-Layer Transparency**: Trivy scans the Debian 12 OS layer; the source-compiled runtime layer is tracked via custom SPDX SBOM + OpenVEX v0.2.0 published in every GitHub Release.
+- **Single OpenSSL 3 ABI**: All binaries, Apache `mod_php` (`libphp*.so`), and compiled extensions link exclusively against Debian 12's maintained OpenSSL 3.0. For 7.4 and 8.0, exactly **2 SHA256-locked Debian Salsa patches** are applied (Ondřej Surý's minimal OpenSSL 3.0 patch `0047`/`0041` + Jakub Zelenka's bug-79589 `ssl3_read_n` EOF fix `0050`/`0043`, recorded in `images/runtime-php/common/patches/MANIFEST.json`).
+- **Known OpenSSL 3.0 Compatibility Boundaries for 7.4 & 8.0** *(verified against official `ext/openssl` PHPT suite)*:
+  - Modern TLS 1.3, AES-256-GCM, RSA-2048 sign/verify/export, CSR/X.509 parsing, `curl` HTTPS, and `pdo_mysql` TLS 1.3 are tested and supported.
+  - **OpenSSL 3 default security policy**: Debian 12 disables weak/legacy ciphers (`RC4`, `Blowfish`, `RC2-40-CBC`, legacy PKCS12) and `TLS 1.0/1.1` by default (`MinProtocol = TLSv1.2`, `@SECLEVEL=2`). Legacy workloads needing those algorithms must mount a custom `OPENSSL_CONF` enabling the OpenSSL 3 `legacy` provider.
+  - **Minimal-patch caveat**: Under the minimal Debian Salsa patch (chosen because older full OpenSSL 3 backport patchsets conflict with newer `remicollet` security backports), `openssl_pkey_get_details()` returns an empty array for raw EC private-key component `d` (`ecc.phpt`). Users requiring full native OpenSSL 3 `ext/openssl` parity should migrate to **OpenELS for PHP 8.1** (native OpenSSL 3).
+- **Two-Layer Transparency**: Trivy scans the Debian 12 OS layer on both `amd64` and `arm64`; the source-compiled runtime layer is tracked via custom SPDX SBOM + OpenVEX v0.2.0 (marking only cross-verified advisories as `fixed` and unverified mentions as `under_investigation`) published in every GitHub Release.
 
 ---
 

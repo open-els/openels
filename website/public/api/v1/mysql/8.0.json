@@ -9,7 +9,7 @@
     "linux/arm64"
   ],
   "tags": {
-    "immutable": "8.0.46-ubuntu24.04.6-r1",
+    "immutable": "8.0.46-ubuntu24.04.6-r2",
     "floating": [
       "8.0",
       "8.0-ubuntu24.04"
@@ -31,6 +31,7 @@
     "component": "main",
     "package_version": "8.0.46-0ubuntu0.24.04.6",
     "upstream_base_version": "8.0.46",
+    "eol_baseline_version": "8.0.46-0ubuntu0.24.04.2",
     "date_published": "2026-12-07T13:24:03.957336+00:00",
     "changelog_url": "https://changelogs.ubuntu.com/changelogs/pool/main/m/mysql-8.0/mysql-8.0_8.0.46-0ubuntu0.24.04.6/changelog",
     "security_patches": [

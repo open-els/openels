@@ -9,7 +9,6 @@
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG DEBIAN_SNAPSHOT=20261214T120000Z
-ARG UPSTREAM_COMMIT=ea2ef42c971f0850e5387361772e170369782821
 
 ENV PHPIZE_DEPS="\
     autoconf \
@@ -33,6 +32,7 @@ LABEL org.opencontainers.image.title="OpenELS for PHP 8.0 (cli)" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
       org.opencontainers.image.version="8.0.30-sec20261204-cli-r1" \
       org.opencontainers.image.licenses="PHP-3.01" \
+      org.openels.licensing.scope="primary-runtime; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
       org.openels.upstream.repository="https://github.com/remicollet/php-src-security" \
       org.openels.upstream.branch="PHP-8.0-security-backports" \
       org.openels.upstream.commit="ea2ef42c971f0850e5387361772e170369782821" \
@@ -90,12 +90,13 @@ RUN set -eux; \
     cd /usr/src/php; \
     git init -q; \
     git remote add origin "https://github.com/remicollet/php-src-security.git"; \
-    git fetch --depth 1 origin "${UPSTREAM_COMMIT}"; \
+    git fetch --depth 1 origin "ea2ef42c971f0850e5387361772e170369782821"; \
     git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "ea2ef42c971f0850e5387361772e170369782821"; \
     echo "ef1499da7f055aeb2fe64d1b5fe753978223e1ed697081483ff9ead42df8f83d  /tmp/openels-patches/8.0/0041-Add-minimal-OpenSSL-3.0-patch.patch" | sha256sum -c -; \
-    patch -p1 < "/tmp/openels-patches/8.0/0041-Add-minimal-OpenSSL-3.0-patch.patch"; \
+    patch -p1 --batch --forward --fuzz=0 < "/tmp/openels-patches/8.0/0041-Add-minimal-OpenSSL-3.0-patch.patch"; \
     echo "3383d1881379827e02b42842367666725f4f54f4364d937c6acb0ee67bce84a2  /tmp/openels-patches/8.0/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch" | sha256sum -c -; \
-    patch -p1 < "/tmp/openels-patches/8.0/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch"; \
+    patch -p1 --batch --forward --fuzz=0 < "/tmp/openels-patches/8.0/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch"; \
     cp /tmp/openels-patches/MANIFEST.json /usr/share/doc/openels/PATCH-MANIFEST.json; \
     cp LICENSE /usr/share/doc/openels/PHP-LICENSE-3.01; \
     cp Zend/LICENSE /usr/share/doc/openels/ZEND-LICENSE; \

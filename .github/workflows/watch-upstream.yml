@@ -9,12 +9,13 @@ permissions: {}
 
 concurrency:
   group: watch-upstream
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   fetch-and-parse:
     name: Fetch & Validate Upstream Feeds (Read-Only)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
@@ -58,12 +59,15 @@ jobs:
     needs: fetch-and-parse
     if: needs.fetch-and-parse.outputs.has_updates == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
       pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -84,6 +88,7 @@ jobs:
       - name: Create automated update Pull Request
         uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7
         with:
+          token: ${{ secrets.OPENELS_BOT_TOKEN || secrets.GITHUB_TOKEN }}
           branch: chore/upstream-security-update
           commit-message: "chore(upstream): bump pinned security backport recipes"
           title: "chore(upstream): automated security backport update"
@@ -91,5 +96,5 @@ jobs:
             Automated update generated from validated upstream security feeds.
             - All recipe schemas and G5 legal gates passed `openels validate`.
             - Dockerfiles and transparency JSON API were deterministically regenerated via `openels render`.
-            - Please review full dual-arch `pr-verify.yml` results before merging and triggering `release.yml`.
+            - Please verify full dual-arch `pr-verify.yml` results before merging and triggering `release.yml` (if `OPENELS_BOT_TOKEN` is unset, close/reopen the PR or dispatch `pr-verify.yml` manually to trigger CI).
           delete-branch: true

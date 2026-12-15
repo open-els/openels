@@ -20,14 +20,15 @@ Section 4 of the [PHP License 3.01](https://opensource.org/license/PHP-3.01) sta
 Because OpenELS builds its EOL runtime from `remicollet/php-src-security` (and, for 7.4/8.0, Debian Salsa OpenSSL 3 compatibility patches), the resulting images follow the explicit **`"Foo for PHP"`** naming rule:
 
 1. **Repository & Product Naming**: Unless written permission from `group@php.net` is obtained and archived in this repository (`php_group_written_permission_ref` in `recipes/runtime-php/*.yaml`), OCI image repositories may **never** be named `php`, `php-*`, or `phpfoo` — they must either follow the explicit `*-for-php` pattern (`ghcr.io/open-els/els-for-php`, product title **`OpenELS for PHP`**) or omit `php` entirely.
-2. **Automated Gate G5**: `openels validate` fails CI if any `runtime-php` recipe uses `php`, `php-*`, or `phpfoo` in `image_repo` (or `php` in tags) without a recorded written-permission artifact.
-3. **Preserved License Texts**: Every built image includes verbatim copies of `PHP-LICENSE-3.01`, `ZEND-LICENSE`, and `UPSTREAM-NEWS` under `/usr/share/doc/openels/`.
+2. **Automated Gate G5**: `openels validate` fails CI if any `runtime-php` recipe uses `php`, `php-*`, or `phpfoo` in `image_repo` (or `php` in tags) without a structured `php_group_written_permission_ref` (`path` under `docs/permissions/`, verified `sha256`, and `granted_at` date) pointing to a non-empty archived permission file in this repository.
+3. **Preserved License Texts (PHP-Derived Images)**: Every PHP-derived image (`ghcr.io/open-els/els-for-php`) includes verbatim copies of `PHP-LICENSE-3.01`, `ZEND-LICENSE`, `UPSTREAM-NEWS`, `DOCKER-SCRIPTS-LICENSE.MIT`, `SOURCE-OFFER.txt`, and (for 7.4/8.0) `PATCH-MANIFEST.json` under `/usr/share/doc/openels/`.
 
 ---
 
 ## 3. Oracle MySQL & Upstream Trademark Boundaries
 
 - `MySQL` is a registered trademark of Oracle and/or its affiliates. OpenELS uses the repository name `ghcr.io/open-els/mysql-compat` and descriptive phrases such as *"community container image compatible with MySQL 8.0"* without implying Oracle endorsement or using Oracle/MySQL/Ubuntu logos.
+- **Preserved License Texts (MySQL Images)**: Every `mysql-compat` image includes verbatim copies of `LICENSE.GPLv2` and `SOURCE-OFFER.txt` under `/usr/share/doc/openels/`.
 
 ---
 

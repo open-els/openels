@@ -28,6 +28,7 @@ jobs:
   lint-and-unit:
     name: Recipe Validation, Render Drift, Lint & Unit Tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:
@@ -127,12 +128,26 @@ jobs:
                           selected_php.add(s)
 
           arches = [
-              ("amd64", "ubuntu-24.04", "64bit", "amd64"),
-              ("arm64", "ubuntu-24.04-arm", "ARM64", "arm64"),
+              (
+                  "amd64",
+                  "ubuntu-24.04",
+                  "64bit",
+                  "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
+                  "amd64",
+                  "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b",
+              ),
+              (
+                  "arm64",
+                  "ubuntu-24.04-arm",
+                  "ARM64",
+                  "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595",
+                  "arm64",
+                  "8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6",
+              ),
           ]
           include = []
           for s in sorted(selected_mysql):
-              for arch, runner, trivy_arch, syft_arch in arches:
+              for arch, runner, trivy_arch, trivy_sha, syft_arch, syft_sha in arches:
                   include.append({
                       "stack_type": "mysql",
                       "series": s,
@@ -140,10 +155,12 @@ jobs:
                       "arch": arch,
                       "runner": runner,
                       "trivy_arch": trivy_arch,
+                      "trivy_sha256": trivy_sha,
                       "syft_arch": syft_arch,
+                      "syft_sha256": syft_sha,
                   })
           for s in sorted(selected_php):
-              for arch, runner, trivy_arch, syft_arch in arches:
+              for arch, runner, trivy_arch, trivy_sha, syft_arch, syft_sha in arches:
                   include.append({
                       "stack_type": "runtime-php",
                       "series": s,
@@ -151,7 +168,9 @@ jobs:
                       "arch": arch,
                       "runner": runner,
                       "trivy_arch": trivy_arch,
+                      "trivy_sha256": trivy_sha,
                       "syft_arch": syft_arch,
+                      "syft_sha256": syft_sha,
                   })
 
           out = Path(os.environ["GITHUB_OUTPUT"])
@@ -169,11 +188,13 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.lint-and-unit.outputs.qa_matrix) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     permissions:
       contents: read
     env:
       TRIVY_VERSION: "0.77.0"
       SYFT_VERSION: "1.57.2"
+      OPENELS_REQUIRE_SUPPLYCHAIN: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -191,14 +212,26 @@ jobs:
       - name: Sync Python toolchain
         run: uv sync --project tools --frozen
 
-      - name: Install pinned Trivy and Syft binaries
+      - name: Install SHA256-verified Trivy and Syft binaries
+        env:
+          TRIVY_ARCH: ${{ matrix.trivy_arch }}
+          TRIVY_SHA256: ${{ matrix.trivy_sha256 }}
+          SYFT_ARCH: ${{ matrix.syft_arch }}
+          SYFT_SHA256: ${{ matrix.syft_sha256 }}
         run: |
           set -eux
-          mkdir -p "${HOME}/.local/bin"
-          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${{ matrix.trivy_arch }}.tar.gz" \
-            | tar -xz -C "${HOME}/.local/bin" trivy
-          curl -fsSL "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_${{ matrix.syft_arch }}.tar.gz" \
-            | tar -xz -C "${HOME}/.local/bin" syft
+          mkdir -p "${HOME}/.local/bin" /tmp/openels-scanners
+          curl -fsSL -o /tmp/openels-scanners/trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TRIVY_ARCH}.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/openels-scanners/trivy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openels-scanners/trivy.tar.gz -C "${HOME}/.local/bin" trivy
+
+          curl -fsSL -o /tmp/openels-scanners/syft.tar.gz \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_${SYFT_ARCH}.tar.gz"
+          echo "${SYFT_SHA256}  /tmp/openels-scanners/syft.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openels-scanners/syft.tar.gz -C "${HOME}/.local/bin" syft
+
+          rm -rf /tmp/openels-scanners
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
       - name: Build MySQL ${{ matrix.series }} Compat image (native ${{ matrix.arch }})
@@ -215,8 +248,11 @@ jobs:
       - name: Run MySQL ${{ matrix.series }} G1-G5 QA suite
         if: matrix.stack_type == 'mysql'
         env:
-          OPENELS_MYSQL80_IMAGE: openels-pr/mysql-compat:${{ matrix.series }}
-        run: uv run --project tools pytest -v -m container tests/test_mysql80_container.py
+          SERIES: ${{ matrix.series }}
+        run: |
+          set -eux
+          OPENELS_MYSQL80_IMAGE="openels-pr/mysql-compat:${SERIES}" \
+            uv run --project tools pytest -v -m container tests/test_mysql80_container.py
 
       - name: Build OpenELS for PHP ${{ matrix.series }} CLI image (native ${{ matrix.arch }})
         if: matrix.stack_type == 'runtime-php'
@@ -257,12 +293,19 @@ jobs:
           SERIES: ${{ matrix.series }}
           OPENELS_PHP_SERIES: ${{ matrix.series }}
           OPENELS_PHP_VARIANTS: cli,fpm,apache
-          OPENELS_MYSQL80_IMAGE: ghcr.io/open-els/mysql-compat:8.0
+          # Pinned by immutable multi-arch digest (Phase 1A verified mysql-compat:8.0)
+          OPENELS_MYSQL80_IMAGE: "ghcr.io/open-els/mysql-compat@sha256:9694d1d640ae1e5ca360f46f2b5f9f9ac87b5ab9f43cf77434996d8845ee529d"
         run: |
           set -eux
           KEY="${SERIES/./_}"
           export "OPENELS_PHP_${KEY}_CLI_IMAGE=openels-pr/els-for-php:${SERIES}-cli"
           export "OPENELS_PHP_${KEY}_FPM_IMAGE=openels-pr/els-for-php:${SERIES}-fpm"
           export "OPENELS_PHP_${KEY}_APACHE_IMAGE=openels-pr/els-for-php:${SERIES}-apache"
-          docker pull "${OPENELS_MYSQL80_IMAGE}"
+          for attempt in 1 2 3 4; do
+            if docker pull "${OPENELS_MYSQL80_IMAGE}"; then
+              break
+            fi
+            [ "${attempt}" -lt 4 ] || exit 1
+            sleep $((attempt * 3))
+          done
           uv run --project tools pytest -v -m container tests/test_runtime_php_container.py
