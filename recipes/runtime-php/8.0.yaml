@@ -22,7 +22,7 @@ base_image:
 
 upstream:
   provider: "remicollet/php-src-security"
-  maintenance_note: "Independent community build from Remi Collet security backports with minimal Debian Salsa OpenSSL 3.0 compatibility patches; not affiliated with or endorsed by The PHP Group."
+  maintenance_note: "Independent community build from Remi Collet security backports with 2 SHA256-pinned Debian Salsa OpenSSL 3.0 patches (minimal compatibility + bug 79589 EOF fix); not affiliated with or endorsed by The PHP Group."
   repository: "https://github.com/remicollet/php-src-security"
   branch: "PHP-8.0-security-backports"
   commit: "ea2ef42c971f0850e5387361772e170369782821"

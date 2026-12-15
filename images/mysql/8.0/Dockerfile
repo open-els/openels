@@ -15,8 +15,9 @@ LABEL org.opencontainers.image.title="OpenELS MySQL 8.0 Compat" \
       org.opencontainers.image.description="Independent community container image packaging Canonical Ubuntu 24.04 LTS security-maintained mysql-server-8.0. Not affiliated with or endorsed by Oracle or Canonical." \
       org.opencontainers.image.url="https://openels.org" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
-      org.opencontainers.image.version="8.0.46-ubuntu24.04.6-r1" \
+      org.opencontainers.image.version="8.0.46-ubuntu24.04.6-r2" \
       org.opencontainers.image.licenses="GPL-2.0-only" \
+      org.openels.licensing.scope="primary-package; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
       org.openels.upstream.provider="Canonical Ubuntu 24.04 LTS (noble/main)" \
       org.openels.upstream.snapshot="${APT_SNAPSHOT}" \
       org.openels.upstream.package="mysql-server-8.0=${MYSQL_PKG_VERSION}" \

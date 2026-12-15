@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -160,7 +161,7 @@ def test_g2_full_extensions_pecl_single_openssl3_abi_and_tls(
     if "cli" not in VARIANTS_LIST:
         pytest.skip("cli variant excluded via OPENELS_PHP_VARIANTS")
     img = php_image_resolver(series, "cli")
-    pecl_redis = "redis-6.0.2" if series == "7.4" else "redis"
+    pecl_redis = "redis-6.0.2" if series == "7.4" else "redis-6.3.0"
     child_tag = docker_cleanup.track_image(docker_cleanup.unique(f"php{series.replace('.', '')}ext"))
     build_dir = tmp_path / f"ext-{series}"
     build_dir.mkdir()
@@ -204,7 +205,8 @@ RUN set -eux; \\
     )
     assert "libssl.so.3" in abi_res.stdout
 
-    # 2. Verify extensions + OpenSSL 3 crypto (AES-256-GCM, RSA-2048) + curl TLS 1.3 HTTPS
+    # 2. Verify extensions + expanded OpenSSL 3 crypto matrix (AES-256-GCM, RSA-2048 export/sign,
+    #    CSR/X.509 sign & parse, ECDSA P-256 sign/verify, curl TLS 1.3 HTTPS) with zero segfaults
     php_test = r"""
     $required = ['pdo_mysql', 'mysqli', 'gd', 'zip', 'intl', 'soap', 'Zend OPcache', 'redis', 'openssl', 'curl', 'sodium'];
     foreach ($required as $ext) {
@@ -215,10 +217,21 @@ RUN set -eux; \\
     $pt = openssl_decrypt($ct, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
     if ($pt !== 'openels-secret') { exit(2); }
     $rsa = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+    $pem = '';
+    if (!openssl_pkey_export($rsa, $pem) || strpos($pem, 'BEGIN PRIVATE KEY') === false) { exit(30); }
     $sig = '';
     openssl_sign('payload', $sig, $rsa, OPENSSL_ALGO_SHA256);
     $pub = openssl_pkey_get_details($rsa)['key'];
     if (openssl_verify('payload', $sig, $pub, OPENSSL_ALGO_SHA256) !== 1) { exit(3); }
+    $csr = openssl_csr_new(['commonName' => 'openels.test'], $rsa);
+    $x509 = openssl_csr_sign($csr, null, $rsa, 7);
+    $parsed = openssl_x509_parse($x509);
+    if (($parsed['subject']['CN'] ?? '') !== 'openels.test') { exit(31); }
+    $ec = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+    $ecSig = '';
+    if (!openssl_sign('ec-payload', $ecSig, $ec, OPENSSL_ALGO_SHA256)) { exit(32); }
+    $ecPub = openssl_pkey_get_details($ec)['key'] ?? '';
+    if ($ecPub === '' || openssl_verify('ec-payload', $ecSig, $ecPub, OPENSSL_ALGO_SHA256) !== 1) { exit(33); }
     $ch = curl_init('https://www.cloudflare.com/cdn-cgi/trace');
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15]);
     $body = curl_exec($ch);
@@ -227,7 +240,7 @@ RUN set -eux; \\
         fwrite(STDERR, "TLS check failed: code=$code body=$body\n");
         exit(4);
     }
-    echo json_encode(['openssl' => OPENSSL_VERSION_TEXT, 'status' => 'ok']);
+    echo json_encode(['openssl' => OPENSSL_VERSION_TEXT, 'status' => 'ok', 'cn' => $parsed['subject']['CN']]);
     """
     res = run_cmd(["docker", "run", "--rm", child_tag, "php", "-r", php_test])
     data = json.loads(res.stdout)
@@ -364,6 +377,7 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
     mysql80_image: str,
     php_image_resolver,
     docker_cleanup: DockerCleanup,
+    tmp_path: Path,
 ) -> None:
     if "cli" not in VARIANTS_LIST:
         pytest.skip("cli variant excluded via OPENELS_PHP_VARIANTS")
@@ -372,6 +386,37 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
     net = docker_cleanup.track_network(docker_cleanup.unique("xstack"))
     c_db = docker_cleanup.track_container(docker_cleanup.unique("xmysql"))
     run_cmd(["docker", "network", "create", net])
+
+    # Generate ephemeral CA + server certificate with SAN=DNS:<c_db> so PDO verifies full TLS chain & hostname
+    certs_dir = tmp_path / f"tls-{series}"
+    certs_dir.mkdir()
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            "-v",
+            f"{certs_dir}:/certs",
+            mysql80_image,
+            "-c",
+            f"""
+            set -eu
+            openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+              -keyout /certs/ca-key.pem -out /certs/ca.pem -subj "/CN=openels-test-ca"
+            openssl req -newkey rsa:2048 -nodes \
+              -keyout /certs/server-key.pem -out /certs/server.csr -subj "/CN={c_db}"
+            printf 'subjectAltName=DNS:%s\n' "{c_db}" > /certs/ext.cnf
+            openssl x509 -req -in /certs/server.csr -CA /certs/ca.pem -CAkey /certs/ca-key.pem \
+              -CAcreateserial -out /certs/server-cert.pem -days 2 -extfile /certs/ext.cnf
+            chmod 644 /certs/ca.pem /certs/server-cert.pem
+            chown 999:999 /certs/server-key.pem
+            chmod 600 /certs/server-key.pem
+            """,
+        ]
+    )
+
     run_cmd(
         [
             "docker",
@@ -381,6 +426,8 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
             c_db,
             "--network",
             net,
+            "-v",
+            f"{certs_dir}:/etc/mysql/tls:ro",
             "-e",
             "MYSQL_ROOT_PASSWORD=CrossPass#2026",
             "-e",
@@ -390,6 +437,10 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
             "-e",
             "MYSQL_PASSWORD=TesterPass#2026",
             mysql80_image,
+            "--ssl-ca=/etc/mysql/tls/ca.pem",
+            "--ssl-cert=/etc/mysql/tls/server-cert.pem",
+            "--ssl-key=/etc/mysql/tls/server-key.pem",
+            "--require-secure-transport=ON",
         ]
     )
     _wait_mysql_ready(c_db, "CrossPass#2026")
@@ -398,8 +449,8 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
         f"set -eu; docker-php-ext-install -j$(nproc) pdo_mysql >/dev/null 2>&1; "
         f"php -r '"
         f"$pdo = new PDO(\"mysql:host={c_db};dbname=testdb\", \"tester\", \"TesterPass#2026\", ["
-        f"PDO::MYSQL_ATTR_SSL_CA => \"/etc/ssl/certs/ca-certificates.crt\", "
-        f"PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false, "
+        f"PDO::MYSQL_ATTR_SSL_CA => \"/tls/ca.pem\", "
+        f"PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => true, "
         f"PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]); "
         f"$ver = $pdo->query(\"SHOW SESSION STATUS LIKE \\x27Ssl_version\\x27\")->fetch(PDO::FETCH_NUM)[1]; "
         f"$cip = $pdo->query(\"SHOW SESSION STATUS LIKE \\x27Ssl_cipher\\x27\")->fetch(PDO::FETCH_NUM)[1]; "
@@ -415,6 +466,8 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
             "--rm",
             "--network",
             net,
+            "-v",
+            f"{certs_dir}:/tls:ro",
             "--entrypoint",
             "/bin/sh",
             img,
@@ -438,6 +491,8 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
     tmp_path: Path,
 ) -> None:
     if not shutil.which("trivy") or not shutil.which("syft"):
+        if os.environ.get("OPENELS_REQUIRE_SUPPLYCHAIN") == "1":
+            pytest.fail("OPENELS_REQUIRE_SUPPLYCHAIN=1 is set, but trivy and/or syft are missing")
         pytest.skip("trivy and syft are required for G4/G5 supply-chain tests")
 
     recipe = _load_php_recipe(series)
@@ -477,7 +532,8 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
     merged_spdx = tmp_path / f"merged_php_{slug}.spdx.json"
     vex_out = tmp_path / f"php_{slug}.openvex.json"
     gpl_out = tmp_path / f"php_{slug}.gpl-source-manifest.json"
-    fake_digest = "sha256:" + "1" * 64
+    inspected_id = run_cmd(["docker", "inspect", "-f", "{{.Id}}", img]).stdout.strip()
+    img_digest = inspected_id if re.match(r"^sha256:[0-9a-f]{64}$", inspected_id) else "sha256:" + "1" * 64
 
     run_cmd(
         [
@@ -492,7 +548,7 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
             "--image-ref",
             img,
             "--image-digest",
-            fake_digest,
+            img_digest,
             "--variant",
             variant,
             "--syft-spdx",
@@ -504,10 +560,14 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
         ]
     )
     spdx = json.loads(merged_spdx.read_text(encoding="utf-8"))
-    expected_spdx_id = f"SPDXRef-OpenELS-for-PHP-{series.replace('.', '-')}-{variant}"
+    expected_spdx_id = f"SPDXRef-OpenELS-{recipe.image_repo}-{series.replace('.', '-')}-{variant}"
+    assert expected_spdx_id in spdx["documentDescribes"]
     custom = [p for p in spdx["packages"] if p.get("SPDXID") == expected_spdx_id]
     assert len(custom) == 1
-    assert f"pkg:generic/openels-for-php@{recipe.upstream.upstream_base_version}" in custom[0]["externalRefs"][0]["referenceLocator"]
+    assert (
+        f"pkg:generic/{recipe.image_repo}@{recipe.upstream.upstream_base_version}"
+        in custom[0]["externalRefs"][0]["referenceLocator"]
+    )
 
     vex = json.loads(vex_out.read_text(encoding="utf-8"))
     assert vex["@context"] == "https://openvex.dev/ns/v0.2.0"
@@ -527,7 +587,7 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
             "--image-ref",
             img,
             "--image-digest",
-            fake_digest,
+            img_digest,
             "--image-local-tag",
             img,
             "--out",
@@ -537,3 +597,6 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
     manifest = json.loads(gpl_out.read_text(encoding="utf-8"))
     assert manifest["gpl_lgpl_source_package_count"] >= 15
     assert manifest["base_image"]["apt_snapshot"] == recipe.base_image.apt_snapshot
+    srcs = {p["source_package"] for p in manifest["gpl_lgpl_source_packages"]}
+    # Multi-Arch LGPL library (libc6:amd64 / libc6:arm64) MUST be captured
+    assert "glibc" in srcs

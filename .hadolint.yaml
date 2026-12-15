@@ -5,6 +5,8 @@ ignored:
   - DL3015  # --no-install-recommends enforced explicitly
   - DL4006  # pipefail set explicitly inside RUN via bash or set -eux
   - SC2086  # Intentional word-splitting of space-delimited package lists ($PHPIZE_DEPS, $savedAptMark)
+# Hadolint DL3026 matches registry hostnames only (exact base repo allowlist is enforced by pytest/openels validate)
 trustedRegistries:
   - docker.io
   - ghcr.io
+failure-threshold: error

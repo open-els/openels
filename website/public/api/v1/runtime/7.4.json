@@ -36,7 +36,7 @@
   },
   "upstream": {
     "provider": "remicollet/php-src-security",
-    "maintenance_note": "Independent community build from Remi Collet security backports with minimal Debian Salsa OpenSSL 3.0 compatibility patches; not affiliated with or endorsed by The PHP Group.",
+    "maintenance_note": "Independent community build from Remi Collet security backports with 2 SHA256-pinned Debian Salsa OpenSSL 3.0 patches (minimal compatibility + bug 79589 EOF fix); not affiliated with or endorsed by The PHP Group.",
     "repository": "https://github.com/remicollet/php-src-security",
     "branch": "PHP-7.4-security-backports",
     "commit": "c9410b00d4a8b210da9bffe2676aef7e34349057",
@@ -45,8 +45,25 @@
     "patch_level": "sec20261204",
     "backported_ghsa_count": 65,
     "backported_cve_count": 79,
-    "openssl3_native": false
+    "openssl3_native": false,
+    "extra_patches": [
+      {
+        "file": "7.4/0047-Add-minimal-OpenSSL-3.0-patch.patch",
+        "sha256": "f151af40d3a8353828a821347b663cb10e2e7b7b9cb23e0205d3da50815b5d4f",
+        "source_url": "https://salsa.debian.org/php-team/php/-/blob/747028eef89de5d60946a1d2b9f8eef50cae4e79/debian/patches/0047-Add-minimal-OpenSSL-3.0-patch.patch"
+      },
+      {
+        "file": "7.4/0050-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch",
+        "sha256": "959b2568ece72fed114d641292e6d6771dcfe5729ff007adb538b657c72b79d1",
+        "source_url": "https://salsa.debian.org/php-team/php/-/blob/747028eef89de5d60946a1d2b9f8eef50cae4e79/debian/patches/0050-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch"
+      }
+    ]
   },
+  "known_limitations": [
+    "Built against Debian 12 OpenSSL 3.0 using two SHA256-pinned Debian Salsa compatibility patches (minimal OpenSSL 3.0 patch + bug 79589 EOF patch) because full legacy OpenSSL 3 patchsets conflict with newer remicollet security backports.",
+    "OpenSSL 3 default security policy disables legacy ciphers/protocols (RC4, Blowfish, RC2-40-CBC, TLS 1.0/1.1) unless a custom OPENSSL_CONF enables the legacy provider.",
+    "Known minimal-patch limitation verified in Phase 0 PHPT testing: openssl_pkey_get_details() returns an empty array for raw EC private key component 'd' (ecc.phpt). Modern TLS 1.3, AES-256-GCM, RSA-2048/CSR/X509, curl HTTPS, and PDO MySQL TLS 1.3 are tested and supported."
+  ],
   "licensing": {
     "primary_license": "PHP-3.01",
     "helper_scripts_upstream": "https://github.com/docker-library/php",

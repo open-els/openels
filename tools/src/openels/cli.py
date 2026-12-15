@@ -5,7 +5,15 @@ import json
 import sys
 from pathlib import Path
 
-from openels.models import MysqlRecipe, RuntimePhpRecipe, load_all_recipes, load_recipe
+from openels.models import (
+    DIGEST_RE,
+    SHA256_HEX_RE,
+    MysqlRecipe,
+    RuntimePhpRecipe,
+    load_all_recipes,
+    load_recipe,
+    validate_repo_references,
+)
 from openels.render import render_all
 from openels.sbom_vex import (
     build_gpl_source_manifest,
@@ -14,7 +22,7 @@ from openels.sbom_vex import (
     merge_custom_spdx,
     parse_dpkg_inspection_tsv,
 )
-from openels.verify_source import sha256_file, verify_mysql_sources
+from openels.verify_source import verify_mysql_sources
 from openels.watch import (
     BaseWatchReport,
     WatchReport,
@@ -33,22 +41,12 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         return 1
     for path, recipe in recipes:
         rel = path.relative_to(repo_root).as_posix()
-        if isinstance(recipe, RuntimePhpRecipe):
-            patches_root = repo_root / "images" / "runtime-php" / "common" / "patches"
-            for patch_ref in recipe.upstream.extra_patches:
-                patch_file = patches_root / patch_ref.file
-                if not patch_file.is_file():
-                    raise FileNotFoundError(
-                        f"Missing patch referenced by {rel}: {patch_file.relative_to(repo_root).as_posix()}"
-                    )
-                actual_sha = sha256_file(patch_file)
-                if actual_sha != patch_ref.sha256:
-                    raise ValueError(
-                        f"Patch SHA256 mismatch for {patch_ref.file} in {rel}: "
-                        f"expected {patch_ref.sha256}, got {actual_sha}"
-                    )
+        validate_repo_references(repo_root, recipe)
         print(f"OK  {rel}  [{recipe.product_type} {recipe.series} -> {recipe.full_image_repo()}]")
-    print(f"Validated {len(recipes)} recipe(s) successfully (all schema, patch SHA256 & G5 compliance gates passed).")
+    print(
+        f"Validated {len(recipes)} recipe(s) successfully "
+        "(all schema, patch SHA256, permission archive & G5 compliance gates passed)."
+    )
     return 0
 
 
@@ -128,6 +126,8 @@ def _cmd_apply_base(args: argparse.Namespace) -> int:
 
 
 def _cmd_sbom_vex(args: argparse.Namespace) -> int:
+    if not DIGEST_RE.match(args.image_digest):
+        raise ValueError(f"--image-digest must match sha256:<64hex>, got: {args.image_digest!r}")
     recipe = load_recipe(Path(args.recipe))
     syft_spdx = json.loads(Path(args.syft_spdx).read_text(encoding="utf-8"))
 
@@ -143,44 +143,63 @@ def _cmd_sbom_vex(args: argparse.Namespace) -> int:
     out_spdx.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     vuln_ids: list[str] = []
-    verified_ids: set[str] = set()
+    verified_fixed_ids: set[str] = set()
+    not_affected_ids: set[str] = set()
+    advisory_details: dict[str, str] = {}
     if args.watch_report:
         wdata = WatchReport.model_validate(json.loads(Path(args.watch_report).read_text(encoding="utf-8")))
         if isinstance(recipe, MysqlRecipe):
             for m in wdata.mysql:
                 if m.series == recipe.series:
                     vuln_ids.extend(m.post_eol_cves)
-                    verified_ids.update(
-                        k for k, v in m.canonical_cve_cross_check.items() if not v.startswith("HTTP")
-                    )
+                    verified_fixed_ids.update(m.verified_fixed_cves)
+                    not_affected_ids.update(m.not_affected_cves)
+                    advisory_details.update(m.canonical_cve_cross_check)
         elif isinstance(recipe, RuntimePhpRecipe):
             for p in wdata.runtime_php:
                 if p.series == recipe.series:
                     vuln_ids.extend(p.ghsa_ids)
                     vuln_ids.extend(p.cve_ids)
-                    verified_ids.update(
-                        k for k, v in p.ghsa_cross_check.items() if not v.startswith("HTTP")
-                    )
+                    verified_fixed_ids.update(p.verified_advisory_ids)
+                    advisory_details.update(p.ghsa_cross_check)
 
     vex = generate_openvex(
         recipe=recipe,
         image_ref=args.image_ref,
         image_digest=args.image_digest,
         vuln_ids=vuln_ids,
-        verified_cross_checked_ids=verified_ids,
+        verified_fixed_ids=verified_fixed_ids,
+        not_affected_ids=not_affected_ids,
+        advisory_details=advisory_details,
         variant=args.variant,
     )
     out_vex = Path(args.out_vex)
     out_vex.parent.mkdir(parents=True, exist_ok=True)
     out_vex.write_text(json.dumps(vex, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    fixed_cnt = sum(1 for s in vex["statements"] if s["status"] == "fixed")
     print(
         f"Wrote merged SPDX ({len(merged.get('packages', []))} packages) -> {out_spdx} "
-        f"and OpenVEX ({len(vex['statements'])} statements) -> {out_vex}"
+        f"and OpenVEX ({len(vex['statements'])} statements, {fixed_cnt} verified fixed) -> {out_vex}"
     )
     return 0
 
 
+def _parse_sha256sums(path: Path) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not SHA256_HEX_RE.match(parts[0]):
+            raise ValueError(f"Malformed SHA256SUMS line in {path}: {line!r}")
+        mapping[parts[1].strip()] = parts[0]
+    return mapping
+
+
 def _cmd_gpl_manifest(args: argparse.Namespace) -> int:
+    if not DIGEST_RE.match(args.image_digest):
+        raise ValueError(f"--image-digest must match sha256:<64hex>, got: {args.image_digest!r}")
     repo_root = Path(args.repo_root).resolve()
     recipe_path = Path(args.recipe).resolve()
     recipe = load_recipe(recipe_path)
@@ -197,12 +216,17 @@ def _cmd_gpl_manifest(args: argparse.Namespace) -> int:
         print("ERROR: Must supply either --image-local-tag or --dpkg-tsv", file=sys.stderr)
         return 1
 
+    primary_sha256s = (
+        _parse_sha256sums(Path(args.primary_sha256sums)) if args.primary_sha256sums else None
+    )
+
     manifest = build_gpl_source_manifest(
         recipe=recipe,
         recipe_rel_path=rel_recipe,
         image_ref=args.image_ref,
         image_digest=args.image_digest,
         packages=packages,
+        primary_source_sha256s=primary_sha256s,
     )
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,6 +247,8 @@ def _cmd_verify_source(args: argparse.Namespace) -> int:
         recipe=recipe,
         out_dir=Path(args.out_dir) if args.out_dir else None,
         download=args.download,
+        ubuntu_keyring=Path(args.ubuntu_keyring) if args.ubuntu_keyring else None,
+        require_gpg=args.require_gpg,
     )
     for fname, info in sorted(results.items()):
         print(f"VERIFIED  {fname}  {info}")
@@ -248,7 +274,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch = sub.add_parser("watch", help="Query upstream security feeds (read-only).")
     p_watch.add_argument("--repo-root", default=".", help="Path to OpenELS repository root.")
     p_watch.add_argument("--target", choices=["all", "mysql", "runtime-php"], default="all")
-    p_watch.add_argument("--cross-check-limit", type=int, default=5)
+    p_watch.add_argument(
+        "--cross-check-limit",
+        type=int,
+        default=25,
+        help="Max CVEs/GHSAs to cross-check per recipe (0 = unlimited).",
+    )
     p_watch.add_argument("--output", help="Optional path to save WatchReport JSON.")
     p_watch.set_defaults(func=_cmd_watch)
 
@@ -286,6 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gpl.add_argument("--image-digest", required=True)
     p_gpl.add_argument("--image-local-tag", default=None)
     p_gpl.add_argument("--dpkg-tsv", default=None)
+    p_gpl.add_argument("--primary-sha256sums", default=None)
     p_gpl.add_argument("--out", required=True)
     p_gpl.set_defaults(func=_cmd_gpl_manifest)
 
@@ -293,6 +325,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_vs.add_argument("--recipe", required=True)
     p_vs.add_argument("--out-dir", default=None)
     p_vs.add_argument("--download", action="store_true")
+    p_vs.add_argument("--ubuntu-keyring", default=None)
+    p_vs.add_argument(
+        "--require-gpg",
+        action="store_true",
+        help="Fail if Ubuntu archive keyring is missing when verifying InRelease chain.",
+    )
     p_vs.set_defaults(func=_cmd_verify_source)
 
     return parser

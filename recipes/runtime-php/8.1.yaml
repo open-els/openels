@@ -5,7 +5,7 @@ org: open-els
 # PHP License 3.01 Clause 4 compliant repository name following the explicit
 # "Foo for PHP" allowlist ("saying 'Foo for PHP' instead of calling it 'PHP Foo' or 'phpfoo'").
 image_repo: els-for-php
-revision: 1
+revision: 2
 architectures:
   - linux/amd64
   - linux/arm64
@@ -43,5 +43,5 @@ licensing:
   written_offer_years: 3
 
 tags:
-  immutable_template: "8.1.34-sec20261204-{variant}-r1"
+  immutable_template: "8.1.34-sec20261204-{variant}-r2"
   floating_template: "8.1-{variant}"

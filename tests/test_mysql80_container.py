@@ -4,6 +4,8 @@ import bz2
 import gzip
 import json
 import lzma
+import os
+import re
 import shutil
 import subprocess
 import time
@@ -204,13 +206,22 @@ def test_g2_password_modes_random_empty_onetime(
     _wait_mysql_ready(c_empty, "")
     assert _mysql_query(c_empty, "SELECT 42;") == "42"
 
-    # 2. MYSQL_RANDOM_ROOT_PASSWORD=1
+    # 2. MYSQL_RANDOM_ROOT_PASSWORD=1 (poll logs instead of fixed sleep, and verify login works)
     c_rand = docker_cleanup.track_container(docker_cleanup.unique("m8rand"))
     run_cmd(["docker", "run", "-d", "--name", c_rand, "-e", "MYSQL_RANDOM_ROOT_PASSWORD=1", mysql80_image])
-    time.sleep(8)
-    logs = run_cmd(["docker", "logs", c_rand])
-    combined = logs.stdout + logs.stderr
-    assert "GENERATED ROOT PASSWORD:" in combined
+    rand_pw = ""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        logs = run_cmd(["docker", "logs", c_rand])
+        combined = logs.stdout + logs.stderr
+        m = re.search(r"GENERATED ROOT PASSWORD:\s*(\S+)", combined)
+        if m:
+            rand_pw = m.group(1)
+            break
+        time.sleep(1.0)
+    assert rand_pw != "", "Timed out waiting for GENERATED ROOT PASSWORD log line"
+    _wait_mysql_ready(c_rand, rand_pw)
+    assert _mysql_query(c_rand, "SELECT 77;", password=rand_pw) == "77"
 
     # 3. MYSQL_ONETIME_PASSWORD=1 with remote root
     c_ot = docker_cleanup.track_container(docker_cleanup.unique("m8onetime"))
@@ -244,6 +255,28 @@ def test_g2_password_modes_random_empty_onetime(
         password="TempPass#1",
     )
     assert expired == "Y"
+
+    # 4. MYSQL_ONETIME_PASSWORD=1 with MYSQL_ROOT_HOST=localhost must emit explicit warning
+    c_ot_local = docker_cleanup.track_container(docker_cleanup.unique("m8otloc"))
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            c_ot_local,
+            "-e",
+            "MYSQL_ROOT_PASSWORD=LocalPass#1",
+            "-e",
+            "MYSQL_ROOT_HOST=localhost",
+            "-e",
+            "MYSQL_ONETIME_PASSWORD=1",
+            mysql80_image,
+        ]
+    )
+    _wait_mysql_ready(c_ot_local, "LocalPass#1", via_socket=True)
+    ot_logs = run_cmd(["docker", "logs", c_ot_local])
+    assert "no remote root account exists to expire" in (ot_logs.stdout + ot_logs.stderr)
 
 
 def test_g3_official_mysql80_migration_and_sigkill_crash_recovery(
@@ -366,6 +399,22 @@ def test_g3_safety_guards_and_nonroot_user(
     assert p57.returncode != 0
     assert "OPENELS_ALLOW_LEGACY_UPGRADE" in (p57.stdout + p57.stderr)
 
+    # 1b. Positive opt-in path: OPENELS_ALLOW_LEGACY_UPGRADE=1 bypasses the 5.7 guard (proceeds to ownership/mysqld)
+    p57_allow = run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-e",
+            "OPENELS_ALLOW_LEGACY_UPGRADE=1",
+            "-v",
+            f"{d57}:/var/lib/mysql",
+            mysql80_image,
+        ],
+        check=False,
+    )
+    assert "Refusing to start automatically to protect your data" not in (p57_allow.stdout + p57_allow.stderr)
+
     # 2. Refuse foreign UID 27 owned datadir (Oracle Linux default)
     vol27 = docker_cleanup.track_volume(docker_cleanup.unique("m8uid27"))
     run_cmd(["docker", "volume", "create", vol27])
@@ -389,6 +438,66 @@ def test_g3_safety_guards_and_nonroot_user(
     )
     assert p27.returncode != 0
     assert "OPENELS_CHOWN_EXISTING_DATADIR" in (p27.stdout + p27.stderr)
+
+    # 2b. Positive opt-in path: OPENELS_CHOWN_EXISTING_DATADIR=1 updates UID 27 ownership to 999
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-e",
+            "OPENELS_CHOWN_EXISTING_DATADIR=1",
+            "-v",
+            f"{vol27}:/var/lib/mysql",
+            mysql80_image,
+        ],
+        check=False,
+    )
+    owner_uid = run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            "-v",
+            f"{vol27}:/var/lib/mysql",
+            mysql80_image,
+            "-c",
+            "stat -c '%u' /var/lib/mysql/mysql",
+        ]
+    ).stdout.strip()
+    assert owner_uid == "999"
+
+    # 2c. Regression test (P1-3): relative log/pid path in conf.d must NEVER chown '/' or '/etc'
+    rel_conf = tmp_path / "rel_conf.d"
+    rel_conf.mkdir()
+    (rel_conf / "relative.cnf").write_text(
+        "[mysqld]\nslow_query_log = 1\nslow_query_log_file = slow-relative.log\n",
+        encoding="utf-8",
+    )
+    c_rel = docker_cleanup.track_container(docker_cleanup.unique("m8rel"))
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            c_rel,
+            "-v",
+            f"{rel_conf}:/etc/mysql/conf.d:ro",
+            "-e",
+            "MYSQL_ALLOW_EMPTY_PASSWORD=1",
+            mysql80_image,
+        ]
+    )
+    _wait_mysql_ready(c_rel, "")
+    root_uids = run_cmd(
+        ["docker", "exec", c_rel, "/bin/sh", "-c", "stat -c '%u' / /etc /usr"]
+    ).stdout.strip().splitlines()
+    assert root_uids == ["0", "0", "0"], f"Rootfs ownership corrupted by relative conf.d path: {root_uids}"
+    rel_logs = run_cmd(["docker", "logs", c_rel])
+    assert "Skipping relative or unsafe directory" in (rel_logs.stdout + rel_logs.stderr)
 
     # 3. Non-root --user 1000:1000 execution (bind mount avoids Docker empty-volume copy-up reset)
     nr_dir = tmp_path / "datadir_nonroot"
@@ -432,6 +541,8 @@ def test_g4_g5_trivy_zero_cve_and_gpl_manifest(
     mysql80_image: str, repo_root: Path, tmp_path: Path
 ) -> None:
     if not shutil.which("trivy") or not shutil.which("syft"):
+        if os.environ.get("OPENELS_REQUIRE_SUPPLYCHAIN") == "1":
+            pytest.fail("OPENELS_REQUIRE_SUPPLYCHAIN=1 is set, but trivy and/or syft are missing")
         pytest.skip("trivy and syft are required for G4/G5 supply-chain tests")
 
     trivy_out = tmp_path / "trivy_mysql.json"
@@ -464,7 +575,8 @@ def test_g4_g5_trivy_zero_cve_and_gpl_manifest(
     merged_spdx = tmp_path / "merged_mysql.spdx.json"
     vex_out = tmp_path / "mysql.openvex.json"
     gpl_out = tmp_path / "mysql.gpl-source-manifest.json"
-    fake_digest = "sha256:" + "0" * 64
+    inspected_id = run_cmd(["docker", "inspect", "-f", "{{.Id}}", mysql80_image]).stdout.strip()
+    img_digest = inspected_id if re.match(r"^sha256:[0-9a-f]{64}$", inspected_id) else "sha256:" + "0" * 64
 
     run_cmd(
         [
@@ -479,7 +591,7 @@ def test_g4_g5_trivy_zero_cve_and_gpl_manifest(
             "--image-ref",
             mysql80_image,
             "--image-digest",
-            fake_digest,
+            img_digest,
             "--syft-spdx",
             str(syft_out),
             "--out-spdx",
@@ -503,7 +615,7 @@ def test_g4_g5_trivy_zero_cve_and_gpl_manifest(
             "--image-ref",
             mysql80_image,
             "--image-digest",
-            fake_digest,
+            img_digest,
             "--image-local-tag",
             mysql80_image,
             "--out",
@@ -515,3 +627,5 @@ def test_g4_g5_trivy_zero_cve_and_gpl_manifest(
     srcs = {p["source_package"] for p in manifest["gpl_lgpl_source_packages"]}
     assert "mysql-8.0" in srcs
     assert "bash" in srcs
+    # Multi-Arch LGPL library (libc6:amd64 / libc6:arm64) MUST be captured
+    assert "glibc" in srcs

@@ -23,14 +23,26 @@ on:
 
 permissions: {}
 
+# Global serialization across all refs prevents concurrent publish TOCTOU races
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
+
+env:
+  TRIVY_VERSION: "0.77.0"
+  TRIVY_SHA256_AMD64: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+  TRIVY_SHA256_ARM64: "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595"
+  SYFT_VERSION: "1.57.2"
+  SYFT_SHA256_AMD64: "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b"
+  SYFT_SHA256_ARM64: "8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6"
+  # Digest-pinned MySQL 8.0 image used by PHP cross-container TLS 1.3 QA
+  PINNED_MYSQL_QA_IMAGE: "ghcr.io/open-els/mysql-compat@sha256:9694d1d640ae1e5ca360f46f2b5f9f9ac87b5ab9f43cf77434996d8845ee529d"
 
 jobs:
   plan:
     name: Validate Recipes & Compute Dynamic Release Matrix
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: read
@@ -77,13 +89,21 @@ jobs:
           stack = os.environ["INPUT_STACK"]
           skip_existing = os.environ.get("SKIP_EXISTING", "true").lower() == "true"
 
-          def tag_exists(repo: str, tag: str) -> bool:
+          def tag_exists_fail_closed(repo: str, tag: str) -> bool:
+              """Return True if tag exists, False ONLY on explicit 404/not-found; fail closed otherwise."""
               p = subprocess.run(
                   ["docker", "buildx", "imagetools", "inspect", f"{repo}:{tag}"],
                   capture_output=True,
                   text=True,
               )
-              return p.returncode == 0
+              if p.returncode == 0:
+                  return True
+              err = (p.stderr + "\n" + p.stdout).lower()
+              if any(marker in err for marker in ("not found", "manifest unknown", "404")):
+                  return False
+              raise SystemExit(
+                  f"ERROR (fail-closed): Unable to determine if immutable tag {repo}:{tag} exists: {p.stderr.strip()}"
+              )
 
           arch_runners = [
               ("amd64", "linux/amd64", "ubuntu-24.04"),
@@ -102,7 +122,7 @@ jobs:
                       continue
                   repo = recipe.full_image_repo()
                   imm = recipe.tags.immutable
-                  if tag_exists(repo, imm):
+                  if tag_exists_fail_closed(repo, imm):
                       if skip_existing:
                           print(f"SKIP existing immutable tag: {repo}:{imm}")
                           continue
@@ -142,7 +162,7 @@ jobs:
                   for variant in recipe.variants:
                       imm = recipe.immutable_tag(variant)
                       flt = recipe.floating_tag(variant)
-                      if tag_exists(repo, imm):
+                      if tag_exists_fail_closed(repo, imm):
                           if skip_existing:
                               print(f"SKIP existing immutable tag: {repo}:{imm}")
                               continue
@@ -187,6 +207,21 @@ jobs:
           PY
           echo "source_date_epoch=$(git log -1 --pretty=%ct)" >> "${GITHUB_OUTPUT}"
 
+      - name: Capture full cross-checked upstream advisory snapshot once per release
+        if: steps.plan.outputs.has_work == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          uv run --project tools openels watch --repo-root . --cross-check-limit 0 --output watch-snapshot.json
+
+      - name: Upload shared upstream advisory snapshot
+        if: steps.plan.outputs.has_work == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: watch-snapshot
+          path: watch-snapshot.json
+          retention-days: 1
+
   build-per-arch:
     name: Build Candidate (${{ matrix.target }} / ${{ matrix.arch }})
     needs: plan
@@ -195,6 +230,7 @@ jobs:
       fail-fast: true
       matrix: ${{ fromJson(needs.plan.outputs.build_matrix) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -228,9 +264,18 @@ jobs:
           cache-to: type=gha,mode=max,scope=rel-${{ matrix.target }}-${{ matrix.arch }}
 
       - name: Upload per-arch digest artifact
+        env:
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
+          set -eu
+          if ! [[ "${BUILT_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Invalid digest output: ${BUILT_DIGEST}" >&2
+            exit 1
+          fi
           mkdir -p digests
-          echo -n "${{ steps.build.outputs.digest }}" > "digests/${{ matrix.target }}_${{ matrix.arch }}.digest"
+          printf '%s' "${BUILT_DIGEST}" > "digests/${TARGET}_${ARCH}.digest"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -239,19 +284,19 @@ jobs:
           retention-days: 1
 
   assemble-and-verify-candidate:
-    name: Assemble & Verify @sha256 (${{ matrix.series_id }})
+    name: Assemble & Verify amd64 + Dual-Arch Compliance (${{ matrix.series_id }})
     needs: [plan, build-per-arch]
     if: needs.plan.outputs.has_work == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.series_matrix) }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
     env:
-      TRIVY_VERSION: "0.77.0"
-      SYFT_VERSION: "1.57.2"
+      OPENELS_REQUIRE_SUPPLYCHAIN: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -265,6 +310,12 @@ jobs:
           merge-multiple: true
           path: digests
 
+      - name: Download shared upstream advisory snapshot
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: watch-snapshot
+          path: bundle
+
       - name: Set up Docker Buildx & GHCR Login
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
@@ -277,18 +328,25 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
-      - name: Sync toolchain & install pinned Trivy + Syft
+      - name: Sync toolchain & install SHA256-verified Trivy + Syft (amd64)
         run: |
           set -eux
           uv sync --project tools --frozen
-          mkdir -p "${HOME}/.local/bin"
-          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
-            | tar -xz -C "${HOME}/.local/bin" trivy
-          curl -fsSL "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
-            | tar -xz -C "${HOME}/.local/bin" syft
+          mkdir -p "${HOME}/.local/bin" /tmp/openels-scanners
+          curl -fsSL -o /tmp/openels-scanners/trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256_AMD64}  /tmp/openels-scanners/trivy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openels-scanners/trivy.tar.gz -C "${HOME}/.local/bin" trivy
+
+          curl -fsSL -o /tmp/openels-scanners/syft.tar.gz \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256_AMD64}  /tmp/openels-scanners/syft.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openels-scanners/syft.tar.gz -C "${HOME}/.local/bin" syft
+
+          rm -rf /tmp/openels-scanners
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
-      - name: Assemble multi-arch OCI index, run G1-G5 QA & generate compliance bundle
+      - name: Assemble multi-arch OCI index, run amd64 QA, verify GPG sources & build compliance bundle
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SERIES_ID: ${{ matrix.series_id }}
@@ -302,30 +360,40 @@ jobs:
           set -eux
           mkdir -p bundle/artifacts
           CAND="candidate-${GITHUB_RUN_ID}"
-
-          uv run --project tools openels watch --repo-root . --output bundle/watch-snapshot.json
+          test -f bundle/watch-snapshot.json
 
           # Assemble multi-arch index per active variant and write bundle/digests.json
           uv run --project tools python - <<'PY'
-          import json, os, subprocess, time
+          import json, os, re, subprocess, time
           from pathlib import Path
 
+          digest_re = re.compile(r"^sha256:[0-9a-f]{64}$")
           series_id = os.environ["SERIES_ID"]
           repo = os.environ["REPO"]
           cand = f"candidate-{os.environ['GITHUB_RUN_ID']}"
           variants = [v for v in os.environ["VARIANTS_CSV"].split(",") if v]
           digests = {}
+          per_arch = {}
 
           for v in variants:
               target = f"{series_id}-{v}"
               d_amd = Path(f"digests/{target}_amd64.digest").read_text().strip()
               d_arm = Path(f"digests/{target}_arm64.digest").read_text().strip()
+              if not digest_re.match(d_amd) or not digest_re.match(d_arm):
+                  raise RuntimeError(f"Invalid per-arch digest for {target}: amd64={d_amd!r}, arm64={d_arm!r}")
               cand_tag = f"{repo}:{cand}-{target}"
-              subprocess.run(
-                  ["docker", "buildx", "imagetools", "create", "-t", cand_tag, f"{repo}@{d_amd}", f"{repo}@{d_arm}"],
-                  check=True,
-              )
-              # Retry inspect to tolerate brief GHCR manifest propagation lag (~0.5-3s)
+              for attempt in range(1, 5):
+                  cp = subprocess.run(
+                      ["docker", "buildx", "imagetools", "create", "-t", cand_tag, f"{repo}@{d_amd}", f"{repo}@{d_arm}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if cp.returncode == 0:
+                      break
+                  if attempt == 4:
+                      raise RuntimeError(f"Failed to create candidate index {cand_tag}: {cp.stderr}")
+                  time.sleep(2 * attempt)
+
               idx = ""
               for attempt in range(1, 6):
                   p = subprocess.run(
@@ -334,15 +402,19 @@ jobs:
                       text=True,
                   )
                   if p.returncode == 0 and p.stdout.strip():
-                      idx = p.stdout.strip().strip('"')
-                      break
+                      cand_idx = p.stdout.strip().strip('"')
+                      if digest_re.match(cand_idx):
+                          idx = cand_idx
+                          break
                   time.sleep(2 * attempt)
               if not idx:
                   raise RuntimeError(f"Failed to inspect assembled manifest {cand_tag}: {p.stderr}")
               digests[v] = idx
-              print(f"Assembled {target} -> {idx}")
+              per_arch[v] = {"amd64": d_amd, "arm64": d_arm}
+              print(f"Assembled {target} -> {idx} (amd64={d_amd}, arm64={d_arm})")
 
           Path("bundle/digests.json").write_text(json.dumps(digests, indent=2) + "\n")
+          Path("bundle/per-arch-digests.json").write_text(json.dumps(per_arch, indent=2) + "\n")
           PY
 
           docker_pull_retry() {
@@ -363,7 +435,16 @@ jobs:
             docker_pull_retry "${REPO}@${DIG}"
             docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
             OPENELS_MYSQL80_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_mysql80_container.py
-            trivy image --ignore-unfixed --severity CRITICAL,HIGH --format json -o "bundle/artifacts/mysql-${SERIES}.trivy.json" "${LOCAL_TAG}"
+
+            # Download & GPG-verify Ubuntu GPLv2 corresponding source archives BEFORE signing job (least privilege)
+            uv run --project tools openels verify-source \
+              --recipe "${RECIPE_PATH}" \
+              --out-dir "bundle/artifacts/mysql-${SERIES}-gpl-sources" \
+              --download \
+              --require-gpg
+
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "bundle/artifacts/mysql-${SERIES}.trivy.json" "${LOCAL_TAG}"
             syft "docker:${LOCAL_TAG}" -o "spdx-json=bundle/artifacts/mysql-${SERIES}.syft.spdx.json"
             uv run --project tools openels sbom-vex \
               --recipe "${RECIPE_PATH}" \
@@ -379,6 +460,7 @@ jobs:
               --image-ref "${REPO}:${IMM}" \
               --image-digest "${DIG}" \
               --image-local-tag "${LOCAL_TAG}" \
+              --primary-sha256sums "bundle/artifacts/mysql-${SERIES}-gpl-sources/SHA256SUMS" \
               --out "bundle/artifacts/mysql-${SERIES}.gpl-source-manifest.json"
           else
             KEY="${SERIES/./_}"
@@ -393,7 +475,7 @@ jobs:
             done
             export OPENELS_PHP_SERIES="${SERIES}"
             export OPENELS_PHP_VARIANTS="${VARIANTS_CSV}"
-            export OPENELS_MYSQL80_IMAGE="ghcr.io/open-els/mysql-compat:8.0"
+            export OPENELS_MYSQL80_IMAGE="${PINNED_MYSQL_QA_IMAGE}"
             if [[ ",${VARIANTS_CSV}," == *",cli,"* ]]; then
               docker_pull_retry "${OPENELS_MYSQL80_IMAGE}"
             fi
@@ -403,7 +485,8 @@ jobs:
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
               LTAG="openels-candidate/els-for-php:${SERIES}-${V}"
-              trivy image --ignore-unfixed --severity CRITICAL,HIGH --format json -o "bundle/artifacts/runtime-${SERIES}-${V}.trivy.json" "${LTAG}"
+              trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+                --format json -o "bundle/artifacts/runtime-${SERIES}-${V}.trivy.json" "${LTAG}"
               syft "docker:${LTAG}" -o "spdx-json=bundle/artifacts/runtime-${SERIES}-${V}.syft.spdx.json"
               uv run --project tools openels sbom-vex \
                 --recipe "${RECIPE_PATH}" \
@@ -430,36 +513,148 @@ jobs:
           path: bundle/
           retention-days: 7
 
-  publish:
-    name: Approve, Sign, Attest & Publish (${{ matrix.series_id }})
+  verify-arm64-candidate:
+    name: Verify Native arm64 Candidate QA & Trivy (${{ matrix.series_id }})
     needs: [plan, assemble-and-verify-candidate]
     if: needs.plan.outputs.has_work == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.series_matrix) }}
-    runs-on: ubuntu-24.04
-    environment: production
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
     permissions:
-      contents: write
-      packages: write
-      id-token: write
-      attestations: write
+      contents: read
+      packages: read
+    env:
+      OPENELS_REQUIRE_SUPPLYCHAIN: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
+      - name: Download assembled candidate digests (${{ matrix.series_id }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-bundle-${{ matrix.series_id }}
+          path: bundle
+
+      - name: Log in to GHCR (read-only)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Sync toolchain & install SHA256-verified Trivy + Syft (arm64)
+        run: |
+          set -eux
+          uv sync --project tools --frozen
+          mkdir -p "${HOME}/.local/bin" /tmp/openels-scanners
+          curl -fsSL -o /tmp/openels-scanners/trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-ARM64.tar.gz"
+          echo "${TRIVY_SHA256_ARM64}  /tmp/openels-scanners/trivy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openels-scanners/trivy.tar.gz -C "${HOME}/.local/bin" trivy
+
+          curl -fsSL -o /tmp/openels-scanners/syft.tar.gz \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_arm64.tar.gz"
+          echo "${SYFT_SHA256_ARM64}  /tmp/openels-scanners/syft.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openels-scanners/syft.tar.gz -C "${HOME}/.local/bin" syft
+
+          rm -rf /tmp/openels-scanners
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+      - name: Run native arm64 container QA & Trivy 0-CVE verification
+        env:
+          PRODUCT_TYPE: ${{ matrix.product_type }}
+          SERIES: ${{ matrix.series }}
+          REPO: ${{ matrix.repo }}
+          VARIANTS_CSV: ${{ matrix.variants_csv }}
+        run: |
+          set -eux
+          mkdir -p arm64-reports
+          docker_pull_retry() {
+            local img="$1"
+            for attempt in 1 2 3 4; do
+              if docker pull "${img}"; then
+                return 0
+              fi
+              sleep $((attempt * 3))
+            done
+            return 1
+          }
+
+          if [ "${PRODUCT_TYPE}" = "mysql" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            LOCAL_TAG="openels-arm64/mysql-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "arm64"
+            OPENELS_MYSQL80_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_mysql80_container.py
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "arm64-reports/mysql-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
+          else
+            KEY="${SERIES/./_}"
+            IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
+            for V in "${VARIANTS[@]}"; do
+              DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
+              LTAG="openels-arm64/els-for-php:${SERIES}-${V}"
+              docker_pull_retry "${REPO}@${DIG}"
+              docker tag "${REPO}@${DIG}" "${LTAG}"
+              test "$(docker inspect -f '{{.Architecture}}' "${LTAG}")" = "arm64"
+              VUP="$(echo "$V" | tr '[:lower:]' '[:upper:]')"
+              export "OPENELS_PHP_${KEY}_${VUP}_IMAGE=${LTAG}"
+            done
+            export OPENELS_PHP_SERIES="${SERIES}"
+            export OPENELS_PHP_VARIANTS="${VARIANTS_CSV}"
+            export OPENELS_MYSQL80_IMAGE="${PINNED_MYSQL_QA_IMAGE}"
+            if [[ ",${VARIANTS_CSV}," == *",cli,"* ]]; then
+              docker_pull_retry "${OPENELS_MYSQL80_IMAGE}"
+            fi
+            uv run --project tools pytest -v -m container tests/test_runtime_php_container.py
+            for V in "${VARIANTS[@]}"; do
+              LTAG="openels-arm64/els-for-php:${SERIES}-${V}"
+              trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+                --format json -o "arm64-reports/runtime-${SERIES}-${V}.arm64.trivy.json" "${LTAG}"
+            done
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: arm64-trivy-${{ matrix.series_id }}
+          path: arm64-reports/
+          retention-days: 7
+
+  # Privilege-isolated OIDC signing & attestation job:
+  # - Requires manual approval via GitHub Environment 'production'
+  # - Executes NO repository code (no checkout, no uv sync)
+  # - Holds NO contents:write permission
+  sign-and-attest:
+    name: Approve, Sign & Attest (${{ matrix.series_id }})
+    needs: [plan, assemble-and-verify-candidate, verify-arm64-candidate]
+    if: needs.plan.outputs.has_work == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.series_matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: production
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
       - name: Download verified compliance bundle (${{ matrix.series_id }})
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-bundle-${{ matrix.series_id }}
           path: bundle
 
-      - name: Set up Docker Buildx & GHCR Login
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -468,36 +663,28 @@ jobs:
       - name: Install Cosign (keyless OIDC)
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
-
-      - name: Load candidate digests & enforce immutable tag no-overwrite gate
+      - name: Validate candidate digests & enforce variant attestation coverage
         id: meta
         env:
-          REPO: ${{ matrix.repo }}
           VARIANTS_CSV: ${{ matrix.variants_csv }}
-          IMMUTABLE_MAP_JSON: ${{ matrix.immutable_map_json }}
         run: |
-          set -eux
+          set -eu
           IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
           for V in "${VARIANTS[@]}"; do
-            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
-            if docker buildx imagetools inspect "${REPO}:${IMM}" >/dev/null 2>&1; then
-              echo "ERROR: Immutable tag ${REPO}:${IMM} already exists! Refusing overwrite." >&2
+            case "${V}" in
+              standard|cli|fpm|apache) ;;
+              *)
+                echo "ERROR: Variant '${V}' has no configured SLSA/SBOM attestation step; refusing unattested release!" >&2
+                exit 1
+                ;;
+            esac
+            DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
+            if ! [[ "${DIG}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: Invalid digest for variant '${V}': ${DIG}" >&2
               exit 1
             fi
-            DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
-            echo "${V}_digest=${DIG}" >> "${GITHUB_OUTPUT}"
+            printf '%s_digest=%s\n' "${V}" "${DIG}" >> "${GITHUB_OUTPUT}"
           done
-
-      - name: Download & verify MySQL GPLv2 corresponding source archives
-        if: matrix.product_type == 'mysql'
-        run: |
-          uv sync --project tools --frozen
-          uv run --project tools openels verify-source \
-            --recipe "${{ matrix.recipe_path }}" \
-            --out-dir "bundle/artifacts/mysql-${{ matrix.series }}-gpl-sources" \
-            --download
 
       - name: Sign & self-verify all candidate digests with Cosign Keyless OIDC
         env:
@@ -507,12 +694,18 @@ jobs:
           REPO: ${{ matrix.repo }}
           VARIANTS_CSV: ${{ matrix.variants_csv }}
         run: |
-          set -eux
+          set -eu
           IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
           for V in "${VARIANTS[@]}"; do
             DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
             REF="${REPO}@${DIG}"
-            cosign sign --yes "${REF}"
+            for attempt in 1 2 3; do
+              if cosign sign --yes "${REF}"; then
+                break
+              fi
+              [ "${attempt}" -lt 3 ] || exit 1
+              sleep $((attempt * 4))
+            done
             cosign verify \
               --certificate-oidc-issuer "${OIDC_ISSUER}" \
               --certificate-identity-regexp "${ID_REGEX}" \
@@ -587,7 +780,44 @@ jobs:
           sbom-path: bundle/artifacts/runtime-${{ matrix.series }}-apache.spdx.json
           push-to-registry: true
 
-      - name: Atomic Release (GitHub Release + Immutable Tags + Floating Tags)
+  # Privilege-isolated GitHub Release & OCI tag promotion job:
+  # - Runs ONLY after manual approval & cryptographic signing succeeded
+  # - Holds NO id-token:write or attestations:write permission
+  publish-assets:
+    name: Publish Release & Promote Tags (${{ matrix.series_id }})
+    needs: [plan, sign-and-attest]
+    if: needs.plan.outputs.has_work == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.series_matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Download verified compliance bundle (${{ matrix.series_id }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-bundle-${{ matrix.series_id }}
+          path: bundle
+
+      - name: Download arm64 Trivy reports (${{ matrix.series_id }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: arm64-trivy-${{ matrix.series_id }}
+          path: bundle/artifacts
+
+      - name: Set up Docker Buildx & GHCR Login
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Atomic Release (Fail-Closed Tag Gate + Immutable Release + Floating Promotion)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRODUCT_TYPE: ${{ matrix.product_type }}
@@ -599,53 +829,100 @@ jobs:
           IMMUTABLE_MAP_JSON: ${{ matrix.immutable_map_json }}
           FLOATING_MAP_JSON: ${{ matrix.floating_map_json }}
         run: |
-          set -eux
+          set -eu
           IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
           FILES=()
-          NOTES="Verified multi-arch OpenELS release (${REL_TAG}).\n"
+          NOTES_FILE="bundle/release-notes.md"
+
+          imagetools_create_retry() {
+            local target_tag="$1"
+            local source_ref="$2"
+            for attempt in 1 2 3 4; do
+              if docker buildx imagetools create -t "${target_tag}" "${source_ref}"; then
+                return 0
+              fi
+              sleep $((attempt * 3))
+            done
+            return 1
+          }
+
+          assert_immutable_tag_absent() {
+            local ref="$1"
+            local out rc
+            set +e
+            out="$(docker buildx imagetools inspect "${ref}" 2>&1)"
+            rc=$?
+            set -e
+            if [ "${rc}" -eq 0 ]; then
+              echo "ERROR: Immutable tag ${ref} already exists! Refusing overwrite." >&2
+              exit 1
+            fi
+            if echo "${out}" | grep -qiE 'not found|manifest unknown|404'; then
+              return 0
+            fi
+            echo "ERROR (fail-closed): Unable to verify absence of immutable tag ${ref}: ${out}" >&2
+            exit 1
+          }
+
+          {
+            printf 'Verified multi-arch (`linux/amd64` + `linux/arm64`) OpenELS release (`%s`).\n\n' "${REL_TAG}"
+          } > "${NOTES_FILE}"
 
           if [ "${PRODUCT_TYPE}" = "mysql" ]; then
             DIG="$(jq -r '.standard' bundle/digests.json)"
-            NOTES="${NOTES}\n- \`${REPO}@${DIG}\`\n\nIncludes GPLv2 corresponding source archives, full-image GPL/LGPL source manifest, merged SPDX SBOM, OpenVEX v0.2.0, and Trivy 0-CVE scan."
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            printf -- '- `%s`: `%s@%s`\n\n' "${IMM}" "${REPO}" "${DIG}" >> "${NOTES_FILE}"
+            printf 'Includes GPG-verified GPLv2 corresponding source archives (anchored to Ubuntu `InRelease`), full-image Multi-Arch GPL/LGPL source manifest, merged SPDX SBOM, verified OpenVEX v0.2.0, and native `amd64` + `arm64` Trivy 0-CVE scans.\n' >> "${NOTES_FILE}"
             FILES+=(
               "bundle/artifacts/mysql-${SERIES}.spdx.json"
               "bundle/artifacts/mysql-${SERIES}.openvex.json"
               "bundle/artifacts/mysql-${SERIES}.gpl-source-manifest.json"
               "bundle/artifacts/mysql-${SERIES}.trivy.json"
+              "bundle/artifacts/mysql-${SERIES}.arm64.trivy.json"
               bundle/artifacts/mysql-${SERIES}-gpl-sources/*
             )
           else
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
-              NOTES="${NOTES}\n- \`${V}\` (\`${IMM}\`): \`${REPO}@${DIG}\`"
+              printf -- '- `%s` (`%s`): `%s@%s`\n' "${V}" "${IMM}" "${REPO}" "${DIG}" >> "${NOTES_FILE}"
               FILES+=(
                 "bundle/artifacts/runtime-${SERIES}-${V}.spdx.json"
                 "bundle/artifacts/runtime-${SERIES}-${V}.openvex.json"
                 "bundle/artifacts/runtime-${SERIES}-${V}.gpl-source-manifest.json"
                 "bundle/artifacts/runtime-${SERIES}-${V}.trivy.json"
+                "bundle/artifacts/runtime-${SERIES}-${V}.arm64.trivy.json"
               )
             done
-            NOTES="${NOTES}\n\nIncludes custom SPDX SBOM, OpenVEX v0.2.0, full-image GPL/LGPL source manifest, and Trivy 0-CVE OS scan. Named 'OpenELS for PHP' per PHP License 3.01 Clause 4 ('Foo for PHP')."
+            printf '\nIncludes custom SPDX SBOM, verified OpenVEX v0.2.0, full-image Multi-Arch GPL/LGPL source manifest, and native `amd64` + `arm64` Trivy 0-CVE OS scans. Named "OpenELS for PHP" per PHP License 3.01 Clause 4 ("Foo for PHP").\n' >> "${NOTES_FILE}"
           fi
 
-          # Support both brand-new Releases and safe variant backfills onto an existing Release
+          # Tight fail-closed check immediately before creating immutable tags & uploading release assets
+          for V in "${VARIANTS[@]}"; do
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
+            assert_immutable_tag_absent "${REPO}:${IMM}"
+          done
+
+          # Support brand-new Releases and safe non-clobbering variant backfills onto an existing Release
           if gh release view "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --clobber "${FILES[@]}"
+            # Never use --clobber: existing immutable compliance assets must never be overwritten
+            gh release upload "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" "${FILES[@]}"
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
-              docker buildx imagetools create -t "${REPO}:${IMM}" "${REPO}@${DIG}"
+              assert_immutable_tag_absent "${REPO}:${IMM}"
+              imagetools_create_retry "${REPO}:${IMM}" "${REPO}@${DIG}"
             done
           else
             gh release create "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft \
               --title "${REL_TITLE}" \
-              --notes "$(printf '%b' "${NOTES}")" \
+              --notes-file "${NOTES_FILE}" \
               "${FILES[@]}"
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
-              docker buildx imagetools create -t "${REPO}:${IMM}" "${REPO}@${DIG}"
+              assert_immutable_tag_absent "${REPO}:${IMM}"
+              imagetools_create_retry "${REPO}:${IMM}" "${REPO}@${DIG}"
             done
             gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
           fi
@@ -654,6 +931,38 @@ jobs:
           for V in "${VARIANTS[@]}"; do
             DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
             for FLT in $(echo "${FLOATING_MAP_JSON}" | jq -r --arg v "$V" '.[$v][]'); do
-              docker buildx imagetools create -t "${REPO}:${FLT}" "${REPO}@${DIG}"
+              imagetools_create_retry "${REPO}:${FLT}" "${REPO}@${DIG}"
+            done
+          done
+
+  cleanup-candidates:
+    name: Clean Up Temporary Candidate Tags
+    needs: [plan, assemble-and-verify-candidate, verify-arm64-candidate, sign-and-attest, publish-assets]
+    if: always() && needs.plan.outputs.has_work == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - name: Delete candidate-${{ github.run_id }}-* tags from GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ORG: ${{ github.repository_owner }}
+          PREFIX: "candidate-${{ github.run_id }}-"
+          SERIES_MATRIX_JSON: ${{ needs.plan.outputs.series_matrix }}
+        run: |
+          set -eu
+          REPOS="$(echo "${SERIES_MATRIX_JSON}" | jq -r '.include[].repo' | sort -u)"
+          for FULL_REPO in ${REPOS}; do
+            PKG="${FULL_REPO##*/}"
+            VERSIONS_JSON="$(gh api "/orgs/${ORG}/packages/container/${PKG}/versions?per_page=100" 2>/dev/null || echo '[]')"
+            IDS="$(echo "${VERSIONS_JSON}" | jq -r --arg pfx "${PREFIX}" '
+              .[] | select((.metadata.container.tags // []) | length > 0)
+                  | select((.metadata.container.tags // []) | all(startswith($pfx)))
+                  | .id
+            ')"
+            for VID in ${IDS}; do
+              echo "Deleting temporary candidate version ${PKG}#${VID}"
+              gh api -X DELETE "/orgs/${ORG}/packages/container/${PKG}/versions/${VID}" || true
             done
           done

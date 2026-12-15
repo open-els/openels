@@ -9,7 +9,7 @@
       "series": "8.0",
       "repository": "ghcr.io/open-els/mysql-compat",
       "immutable_tags": [
-        "8.0.46-ubuntu24.04.6-r1"
+        "8.0.46-ubuntu24.04.6-r2"
       ],
       "floating_tags": [
         "8.0",
@@ -57,9 +57,9 @@
       "series": "8.1",
       "repository": "ghcr.io/open-els/els-for-php",
       "immutable_tags": [
-        "8.1.34-sec20261204-cli-r1",
-        "8.1.34-sec20261204-fpm-r1",
-        "8.1.34-sec20261204-apache-r1"
+        "8.1.34-sec20261204-cli-r2",
+        "8.1.34-sec20261204-fpm-r2",
+        "8.1.34-sec20261204-apache-r2"
       ],
       "floating_tags": [
         "8.1-cli",

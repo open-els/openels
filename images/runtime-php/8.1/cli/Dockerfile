@@ -9,7 +9,6 @@
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG DEBIAN_SNAPSHOT=20261214T120000Z
-ARG UPSTREAM_COMMIT=8acdc6cbe21d989693173fd31f214a46e8d053c5
 
 ENV PHPIZE_DEPS="\
     autoconf \
@@ -31,8 +30,9 @@ LABEL org.opencontainers.image.title="OpenELS for PHP 8.1 (cli)" \
       org.opencontainers.image.description="Independent community security-patched build (OpenELS for PHP 8.1) from remicollet/php-src-security (PHP-8.1-security-backports), drop-in compatible with official 8.1-cli container interfaces. Not affiliated with or endorsed by The PHP Group." \
       org.opencontainers.image.url="https://openels.org" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
-      org.opencontainers.image.version="8.1.34-sec20261204-cli-r1" \
+      org.opencontainers.image.version="8.1.34-sec20261204-cli-r2" \
       org.opencontainers.image.licenses="PHP-3.01" \
+      org.openels.licensing.scope="primary-runtime; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
       org.openels.upstream.repository="https://github.com/remicollet/php-src-security" \
       org.openels.upstream.branch="PHP-8.1-security-backports" \
       org.openels.upstream.commit="8acdc6cbe21d989693173fd31f214a46e8d053c5" \
@@ -88,8 +88,9 @@ RUN set -eux; \
     cd /usr/src/php; \
     git init -q; \
     git remote add origin "https://github.com/remicollet/php-src-security.git"; \
-    git fetch --depth 1 origin "${UPSTREAM_COMMIT}"; \
+    git fetch --depth 1 origin "8acdc6cbe21d989693173fd31f214a46e8d053c5"; \
     git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "8acdc6cbe21d989693173fd31f214a46e8d053c5"; \
     cp LICENSE /usr/share/doc/openels/PHP-LICENSE-3.01; \
     cp Zend/LICENSE /usr/share/doc/openels/ZEND-LICENSE; \
     cp NEWS /usr/share/doc/openels/UPSTREAM-NEWS; \

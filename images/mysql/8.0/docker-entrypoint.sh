@@ -163,16 +163,46 @@ openels_guard_legacy_57_datadir() {
 	fi
 }
 
+# Guard against unsafe relative or top-level system paths before mkdir/chown
+openels_is_safe_mysql_dir() {
+	local candidate="$1"
+	case "$candidate" in
+		''|/*) ;;
+		*) return 1 ;;
+	esac
+	# Strip trailing slashes (except root '/')
+	while [ "$candidate" != "/" ] && [ "${candidate%/}" != "$candidate" ]; do
+		candidate="${candidate%/}"
+	done
+	case "$candidate" in
+		'/'|'.'|'..'|'/var'|'/var/run'|'/var/lib'|'/var/log'|'/etc'|'/usr'|'/bin'|'/sbin'|'/lib'|'/lib64'|'/proc'|'/sys'|'/dev'|'/tmp'|'/run'|'/home'|'/root')
+			return 1
+			;;
+	esac
+	case "$candidate" in
+		*/../*|*/..|../*)
+			return 1
+			;;
+	esac
+	return 0
+}
+
 docker_create_db_directories() {
 	local user; user="$(id -u)"
 	local mysqlUid; mysqlUid="$(id -u mysql)"
+	local socketDir; socketDir="$(dirname "$SOCKET")"
 
-	local -A dirs=( ["$DATADIR"]=1 )
-	local dir
-	dir="$(dirname "$SOCKET")"
-	dirs["$dir"]=1
+	local -A dirs=()
+	if openels_is_safe_mysql_dir "$DATADIR"; then
+		dirs["$DATADIR"]=1
+	else
+		mysql_error "Refusing unsafe datadir path: '$DATADIR'"
+	fi
+	if openels_is_safe_mysql_dir "$socketDir"; then
+		dirs["$socketDir"]=1
+	fi
 
-	local conf
+	local conf dir
 	for conf in \
 		general-log-file \
 		keyring_file_data \
@@ -188,6 +218,10 @@ docker_create_db_directories() {
 			secure-file-priv) ;;
 			*) dir="$(dirname "$dir")" ;;
 		esac
+		if ! openels_is_safe_mysql_dir "$dir"; then
+			mysql_warn "Skipping relative or unsafe directory '$dir' derived from MySQL option '$conf' (will not mkdir/chown)."
+			continue
+		fi
 		dirs["$dir"]=1
 	done
 
@@ -216,8 +250,9 @@ docker_create_db_directories() {
 				fi
 			fi
 			# Ensure auxiliary non-datadir directories (socket, secure-file-priv, logs) are owned by mysql
+			local d
 			for d in "${!dirs[@]}"; do
-				if [ "$d" != "$DATADIR" ] && [ "$d" != "/var/run/mysqld" ]; then
+				if [ "$d" != "$DATADIR" ] && [ "$d" != "$socketDir" ]; then
 					find "$d" -maxdepth 1 \! -user mysql -exec chown --no-dereference mysql '{}' + 2>/dev/null || true
 				fi
 			done
@@ -324,12 +359,14 @@ _mysql_passfile() {
 
 mysql_expire_root_user() {
 	if [ -n "$MYSQL_ONETIME_PASSWORD" ]; then
-		# Match official docker-library/mysql: expire remote root ('root'@'$MYSQL_ROOT_HOST'),
-		# keeping 'root'@'localhost' valid so docker_temp_server_stop can shut down cleanly via socket.
+		# Expire remote root ('root'@'$MYSQL_ROOT_HOST'), keeping 'root'@'localhost' valid
+		# so docker_temp_server_stop can shut down cleanly via local Unix socket.
 		if [ -n "$MYSQL_ROOT_HOST" ] && [ "$MYSQL_ROOT_HOST" != 'localhost' ]; then
 			docker_process_sql --database=mysql <<-EOSQL
 				ALTER USER 'root'@'${MYSQL_ROOT_HOST}' PASSWORD EXPIRE;
 			EOSQL
+		else
+			mysql_warn "MYSQL_ONETIME_PASSWORD is set with MYSQL_ROOT_HOST='${MYSQL_ROOT_HOST:-localhost}': no remote root account exists to expire (local 'root'@'localhost' remains active for socket shutdown)."
 		fi
 	fi
 }

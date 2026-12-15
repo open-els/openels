@@ -17,6 +17,7 @@ LABEL org.opencontainers.image.title="OpenELS MySQL {{ recipe.series }} Compat" 
       org.opencontainers.image.source="https://github.com/{{ recipe.org }}/openels" \
       org.opencontainers.image.version="{{ recipe.tags.immutable }}" \
       org.opencontainers.image.licenses="{{ recipe.licensing.primary_license }}" \
+      org.openels.licensing.scope="primary-package; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
       org.openels.upstream.provider="{{ recipe.upstream.provider }}" \
       org.openels.upstream.snapshot="${APT_SNAPSHOT}" \
       org.openels.upstream.package="mysql-server-{{ recipe.series }}=${MYSQL_PKG_VERSION}" \

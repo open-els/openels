@@ -30,6 +30,14 @@ def _json_dumps(data: object) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+def _assert_inside_repo(repo_root: Path, target: Path) -> Path:
+    resolved_root = repo_root.resolve()
+    resolved_target = target.resolve()
+    if not resolved_target.is_relative_to(resolved_root):
+        raise ValueError(f"Rendered artifact path escapes repository root: {target}")
+    return target
+
+
 def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
     artifacts: list[RenderedArtifact] = []
     catalog_entries: list[dict[str, object]] = []
@@ -43,7 +51,9 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
         if isinstance(recipe, MysqlRecipe):
             tmpl = mysql_env.get_template("Dockerfile.j2")
             dockerfile_content = tmpl.render(recipe=recipe)
-            dockerfile_path = repo_root / "images" / "mysql" / recipe.series / "Dockerfile"
+            dockerfile_path = _assert_inside_repo(
+                repo_root, repo_root / "images" / "mysql" / recipe.series / "Dockerfile"
+            )
             artifacts.append(RenderedArtifact(path=dockerfile_path, content=dockerfile_content))
 
             api_payload: dict[str, object] = {
@@ -68,6 +78,7 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                     "component": recipe.upstream.component,
                     "package_version": recipe.upstream.package_version,
                     "upstream_base_version": recipe.upstream.upstream_base_version,
+                    "eol_baseline_version": recipe.upstream.eol_baseline_version,
                     "date_published": recipe.upstream.date_published,
                     "changelog_url": recipe.upstream.changelog_url,
                     "security_patches": recipe.upstream.security_patches,
@@ -79,7 +90,10 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                     "Oracle or Canonical."
                 ),
             }
-            api_path = repo_root / "website" / "public" / "api" / "v1" / "mysql" / f"{recipe.series}.json"
+            api_path = _assert_inside_repo(
+                repo_root,
+                repo_root / "website" / "public" / "api" / "v1" / "mysql" / f"{recipe.series}.json",
+            )
             artifacts.append(RenderedArtifact(path=api_path, content=_json_dumps(api_payload)))
             catalog_entries.append(
                 {
@@ -111,8 +125,9 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                     immutable_tag=imm_tag,
                     floating_tag=flt_tag,
                 )
-                dockerfile_path = (
-                    repo_root / "images" / "runtime-php" / recipe.series / variant / "Dockerfile"
+                dockerfile_path = _assert_inside_repo(
+                    repo_root,
+                    repo_root / "images" / "runtime-php" / recipe.series / variant / "Dockerfile",
                 )
                 artifacts.append(RenderedArtifact(path=dockerfile_path, content=dockerfile_content))
                 variants_meta.append(
@@ -123,6 +138,14 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                         "dockerfile": f"images/runtime-php/{recipe.series}/{variant}/Dockerfile",
                     }
                 )
+
+            known_limitations: list[str] = []
+            if not recipe.upstream.openssl3_native:
+                known_limitations = [
+                    "Built against Debian 12 OpenSSL 3.0 using two SHA256-pinned Debian Salsa compatibility patches (minimal OpenSSL 3.0 patch + bug 79589 EOF patch) because full legacy OpenSSL 3 patchsets conflict with newer remicollet security backports.",
+                    "OpenSSL 3 default security policy disables legacy ciphers/protocols (RC4, Blowfish, RC2-40-CBC, TLS 1.0/1.1) unless a custom OPENSSL_CONF enables the legacy provider.",
+                    "Known minimal-patch limitation verified in Phase 0 PHPT testing: openssl_pkey_get_details() returns an empty array for raw EC private key component 'd' (ecc.phpt). Modern TLS 1.3, AES-256-GCM, RSA-2048/CSR/X509, curl HTTPS, and PDO MySQL TLS 1.3 are tested and supported.",
+                ]
 
             api_payload = {
                 "schema_version": 1,
@@ -145,14 +168,19 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                     "backported_ghsa_count": recipe.upstream.backported_ghsa_count,
                     "backported_cve_count": recipe.upstream.backported_cve_count,
                     "openssl3_native": recipe.upstream.openssl3_native,
+                    "extra_patches": [p.model_dump() for p in recipe.upstream.extra_patches],
                 },
+                "known_limitations": known_limitations,
                 "licensing": recipe.licensing.model_dump(),
                 "disclaimer": (
                     "Independent community build named 'OpenELS for PHP' per PHP License 3.01 "
                     "Clause 4 ('Foo for PHP'); not affiliated with or endorsed by The PHP Group."
                 ),
             }
-            api_path = repo_root / "website" / "public" / "api" / "v1" / "runtime" / f"{recipe.series}.json"
+            api_path = _assert_inside_repo(
+                repo_root,
+                repo_root / "website" / "public" / "api" / "v1" / "runtime" / f"{recipe.series}.json",
+            )
             artifacts.append(RenderedArtifact(path=api_path, content=_json_dumps(api_payload)))
             catalog_entries.append(
                 {
@@ -173,7 +201,9 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
         "organization": "https://github.com/open-els",
         "stacks": catalog_entries,
     }
-    catalog_path = repo_root / "website" / "public" / "api" / "v1" / "catalog.json"
+    catalog_path = _assert_inside_repo(
+        repo_root, repo_root / "website" / "public" / "api" / "v1" / "catalog.json"
+    )
     artifacts.append(RenderedArtifact(path=catalog_path, content=_json_dumps(catalog_payload)))
     return artifacts
 
@@ -188,6 +218,7 @@ def render_all(repo_root: Path, check_only: bool = False) -> list[Path]:
     changed_or_drifted: list[Path] = []
 
     for artifact in artifacts:
+        _assert_inside_repo(repo_root, artifact.path)
         existing = artifact.path.read_text(encoding="utf-8") if artifact.path.exists() else None
         if existing != artifact.content:
             changed_or_drifted.append(artifact.path)
