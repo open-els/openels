@@ -345,11 +345,22 @@ jobs:
           Path("bundle/digests.json").write_text(json.dumps(digests, indent=2) + "\n")
           PY
 
+          docker_pull_retry() {
+            local img="$1"
+            for attempt in 1 2 3 4; do
+              if docker pull "${img}"; then
+                return 0
+              fi
+              sleep $((attempt * 3))
+            done
+            return 1
+          }
+
           if [ "${PRODUCT_TYPE}" = "mysql" ]; then
             DIG="$(jq -r '.standard' bundle/digests.json)"
             IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
             LOCAL_TAG="openels-candidate/mysql-compat:${SERIES}"
-            docker pull "${REPO}@${DIG}"
+            docker_pull_retry "${REPO}@${DIG}"
             docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
             OPENELS_MYSQL80_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_mysql80_container.py
             trivy image --ignore-unfixed --severity CRITICAL,HIGH --format json -o "bundle/artifacts/mysql-${SERIES}.trivy.json" "${LOCAL_TAG}"
@@ -375,7 +386,7 @@ jobs:
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
               LTAG="openels-candidate/els-for-php:${SERIES}-${V}"
-              docker pull "${REPO}@${DIG}"
+              docker_pull_retry "${REPO}@${DIG}"
               docker tag "${REPO}@${DIG}" "${LTAG}"
               VUP="$(echo "$V" | tr '[:lower:]' '[:upper:]')"
               export "OPENELS_PHP_${KEY}_${VUP}_IMAGE=${LTAG}"
@@ -384,7 +395,7 @@ jobs:
             export OPENELS_PHP_VARIANTS="${VARIANTS_CSV}"
             export OPENELS_MYSQL80_IMAGE="ghcr.io/open-els/mysql-compat:8.0"
             if [[ ",${VARIANTS_CSV}," == *",cli,"* ]]; then
-              docker pull "${OPENELS_MYSQL80_IMAGE}"
+              docker_pull_retry "${OPENELS_MYSQL80_IMAGE}"
             fi
             uv run --project tools pytest -v -m container tests/test_runtime_php_container.py
 
