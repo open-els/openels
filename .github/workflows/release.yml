@@ -113,8 +113,9 @@ jobs:
           build_include = []
           series_include = []
 
-          for recipe_path, recipe in load_all_recipes(Path(".")):
-              rel_recipe = recipe_path.relative_to(Path(".")).as_posix()
+          repo_root = Path(".").resolve()
+          for recipe_path, recipe in load_all_recipes(repo_root):
+              rel_recipe = recipe_path.resolve().relative_to(repo_root).as_posix()
 
               if isinstance(recipe, MysqlRecipe):
                   series_id = f"mysql-{recipe.series}"

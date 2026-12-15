@@ -39,6 +39,7 @@ def _assert_inside_repo(repo_root: Path, target: Path) -> Path:
 
 
 def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
+    repo_root = repo_root.resolve()
     artifacts: list[RenderedArtifact] = []
     catalog_entries: list[dict[str, object]] = []
 

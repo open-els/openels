@@ -659,6 +659,7 @@ def run_watch(
     target: Literal["all", "mysql", "runtime-php"] = "all",
     cross_check_limit: int = 25,
 ) -> WatchReport:
+    repo_root = repo_root.resolve()
     mysql_results: list[MysqlWatchResult] = []
     php_results: list[RuntimePhpWatchResult] = []
     ghsa_cache: dict[str, tuple[int, dict[str, object] | None]] = {}
@@ -849,6 +850,7 @@ def _resolve_verified_snapshot(client: httpx.Client, product_type: str, fallback
 
 
 def run_check_base(repo_root: Path) -> BaseWatchReport:
+    repo_root = repo_root.resolve()
     updates: list[BaseImageUpdate] = []
     with httpx.Client(timeout=25.0, follow_redirects=True, headers=_public_headers()) as client:
         for recipe_path, recipe in load_all_recipes(repo_root):
