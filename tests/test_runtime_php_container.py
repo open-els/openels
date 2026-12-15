@@ -1,18 +1,46 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import socket
 import struct
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import DockerCleanup, run_cmd
+from openels.models import RuntimePhpRecipe, load_recipe
+from tests.conftest import REPO_ROOT, DockerCleanup, run_cmd
 from tests.test_mysql80_container import _wait_mysql_ready
 
 pytestmark = pytest.mark.container
+
+
+def _selected_series() -> list[str]:
+    raw = os.environ.get("OPENELS_PHP_SERIES", "").strip()
+    if raw:
+        return [s.strip() for s in raw.split(",") if s.strip()]
+    return ["7.4", "8.0", "8.1"]
+
+
+def _selected_variants() -> list[str]:
+    raw = os.environ.get("OPENELS_PHP_VARIANTS", "").strip()
+    if raw:
+        return [v.strip() for v in raw.split(",") if v.strip()]
+    return ["cli", "fpm", "apache"]
+
+
+SERIES_LIST = _selected_series()
+VARIANTS_LIST = _selected_variants()
+SERIES_VARIANT_PAIRS = [(s, v) for s in SERIES_LIST for v in VARIANTS_LIST]
+
+
+def _load_php_recipe(series: str) -> RuntimePhpRecipe:
+    r = load_recipe(REPO_ROOT / "recipes" / "runtime-php" / f"{series}.yaml")
+    assert isinstance(r, RuntimePhpRecipe)
+    return r
 
 
 def _fcgi_encode_params(params: dict[str, str]) -> bytes:
@@ -37,7 +65,7 @@ def _fcgi_record(rec_type: int, req_id: int, content: bytes) -> bytes:
 def _fcgi_request(host: str, port: int, script_filename: str) -> str:
     """Minimal pure-Python FastCGI client to verify live PHP-FPM response."""
     req_id = 1
-    begin_body = struct.pack("!HB5x", 1, 0)  # FCGI_RESPONDER, keep_conn=0
+    begin_body = struct.pack("!HB5x", 1, 0)
     params = _fcgi_encode_params(
         {
             "SCRIPT_FILENAME": script_filename,
@@ -48,10 +76,10 @@ def _fcgi_request(host: str, port: int, script_filename: str) -> str:
         }
     )
     payload = (
-        _fcgi_record(1, req_id, begin_body)  # FCGI_BEGIN_REQUEST
-        + _fcgi_record(4, req_id, params)  # FCGI_PARAMS
-        + _fcgi_record(4, req_id, b"")  # FCGI_PARAMS EOF
-        + _fcgi_record(5, req_id, b"")  # FCGI_STDIN EOF
+        _fcgi_record(1, req_id, begin_body)
+        + _fcgi_record(4, req_id, params)
+        + _fcgi_record(4, req_id, b"")
+        + _fcgi_record(5, req_id, b"")
     )
     with socket.create_connection((host, port), timeout=10) as sock:
         sock.sendall(payload)
@@ -69,36 +97,46 @@ def _fcgi_request(host: str, port: int, script_filename: str) -> str:
                 data += chunk
             if plen:
                 sock.recv(plen)
-            if rec_type == 6:  # FCGI_STDOUT
+            if rec_type == 6:
                 out.extend(data)
-            elif rec_type == 3:  # FCGI_END_REQUEST
+            elif rec_type == 3:
                 break
     return out.decode("utf-8", errors="replace")
 
 
-def test_g1_cleanliness_licenses_and_metadata(
-    runtime_php81_cli_image: str, runtime_php81_fpm_image: str
-) -> None:
-    for img, variant in ((runtime_php81_cli_image, "cli"), (runtime_php81_fpm_image, "fpm")):
-        script = f"""
-        set -eu
-        test -f /usr/share/doc/openels/PHP-LICENSE-3.01
-        test -f /usr/share/doc/openels/ZEND-LICENSE
-        test -f /usr/share/doc/openels/UPSTREAM-NEWS
-        test -f /usr/share/doc/openels/SOURCE-OFFER.txt
-        test -f /usr/share/doc/openels/DOCKER-SCRIPTS-LICENSE.MIT
-        test -f /usr/share/doc/openels/openels-metadata.json
-        test -f /usr/src/php.tar.xz
-        grep -q '"variant":"{variant}"' /usr/share/doc/openels/openels-metadata.json
-        grep -q '"patch_level":"sec20261204"' /usr/share/doc/openels/openels-metadata.json
-        php -v
-        """
-        res = run_cmd(["docker", "run", "--rm", "--entrypoint", "/bin/sh", img, "-c", script])
-        assert "8.1.34" in res.stdout
+@pytest.mark.parametrize("series,variant", SERIES_VARIANT_PAIRS)
+def test_g1_cleanliness_licenses_and_metadata(series: str, variant: str, php_image_resolver) -> None:
+    recipe = _load_php_recipe(series)
+    img = php_image_resolver(series, variant)
+    patch_manifest_check = (
+        "test -f /usr/share/doc/openels/PATCH-MANIFEST.json"
+        if recipe.upstream.extra_patches
+        else "true"
+    )
+    script = f"""
+    set -eu
+    test -f /usr/share/doc/openels/PHP-LICENSE-3.01
+    test -f /usr/share/doc/openels/ZEND-LICENSE
+    test -f /usr/share/doc/openels/UPSTREAM-NEWS
+    test -f /usr/share/doc/openels/SOURCE-OFFER.txt
+    test -f /usr/share/doc/openels/DOCKER-SCRIPTS-LICENSE.MIT
+    test -f /usr/share/doc/openels/openels-metadata.json
+    test -f /usr/src/php.tar.xz
+    {patch_manifest_check}
+    grep -q '"series":"{series}"' /usr/share/doc/openels/openels-metadata.json
+    grep -q '"variant":"{variant}"' /usr/share/doc/openels/openels-metadata.json
+    grep -q '"patch_level":"{recipe.upstream.patch_level}"' /usr/share/doc/openels/openels-metadata.json
+    php -v
+    """
+    res = run_cmd(["docker", "run", "--rm", "--entrypoint", "/bin/sh", img, "-c", script])
+    assert recipe.upstream.upstream_base_version in res.stdout
 
 
-def test_g2_dropin_phpize_deps_direct_ext_install(runtime_php81_cli_image: str) -> None:
-    """Verify user Dockerfiles can invoke docker-php-ext-install directly without apt-get."""
+@pytest.mark.parametrize("series", SERIES_LIST)
+def test_g2_dropin_phpize_deps_direct_ext_install(series: str, php_image_resolver) -> None:
+    if "cli" not in VARIANTS_LIST:
+        pytest.skip("cli variant excluded via OPENELS_PHP_VARIANTS")
+    img = php_image_resolver(series, "cli")
     res = run_cmd(
         [
             "docker",
@@ -106,7 +144,7 @@ def test_g2_dropin_phpize_deps_direct_ext_install(runtime_php81_cli_image: str) 
             "--rm",
             "--entrypoint",
             "/bin/sh",
-            runtime_php81_cli_image,
+            img,
             "-c",
             "set -eux; docker-php-ext-install pdo_mysql && php -m | grep -qx pdo_mysql",
         ],
@@ -115,25 +153,32 @@ def test_g2_dropin_phpize_deps_direct_ext_install(runtime_php81_cli_image: str) 
     assert res.returncode == 0
 
 
+@pytest.mark.parametrize("series", SERIES_LIST)
 def test_g2_full_extensions_pecl_single_openssl3_abi_and_tls(
-    runtime_php81_cli_image: str, docker_cleanup: DockerCleanup, tmp_path: Path
+    series: str, php_image_resolver, docker_cleanup: DockerCleanup, tmp_path: Path
 ) -> None:
-    child_tag = docker_cleanup.track_image(docker_cleanup.unique("php81ext"))
-    (tmp_path / "Dockerfile").write_text(
-        f"""FROM {runtime_php81_cli_image}
+    if "cli" not in VARIANTS_LIST:
+        pytest.skip("cli variant excluded via OPENELS_PHP_VARIANTS")
+    img = php_image_resolver(series, "cli")
+    pecl_redis = "redis-6.0.2" if series == "7.4" else "redis"
+    child_tag = docker_cleanup.track_image(docker_cleanup.unique(f"php{series.replace('.', '')}ext"))
+    build_dir = tmp_path / f"ext-{series}"
+    build_dir.mkdir()
+    (build_dir / "Dockerfile").write_text(
+        f"""FROM {img}
 RUN set -eux; \\
     apt-get update; \\
     apt-get install -y --no-install-recommends \\
       libfreetype6-dev libicu-dev libjpeg62-turbo-dev libpng-dev libxml2-dev libzip-dev; \\
     docker-php-ext-configure gd --with-freetype --with-jpeg; \\
     docker-php-ext-install -j"$(nproc)" pdo_mysql mysqli gd zip intl soap opcache; \\
-    pecl install redis; \\
+    pecl install {pecl_redis}; \\
     docker-php-ext-enable redis; \\
     rm -rf /var/lib/apt/lists/*
 """,
         encoding="utf-8",
     )
-    run_cmd(["docker", "build", "-t", child_tag, "."], cwd=tmp_path, timeout=600)
+    run_cmd(["docker", "build", "-t", child_tag, "."], cwd=build_dir, timeout=600)
 
     # 1. Verify single OpenSSL 3 ABI across php binary & all loaded .so files
     abi_res = run_cmd(
@@ -190,16 +235,22 @@ RUN set -eux; \\
     assert "OpenSSL 3." in data["openssl"]
 
 
+@pytest.mark.parametrize("series", SERIES_LIST)
 def test_g2_fpm_live_fastcgi_request(
-    runtime_php81_fpm_image: str, docker_cleanup: DockerCleanup, tmp_path: Path
+    series: str, php_image_resolver, docker_cleanup: DockerCleanup, tmp_path: Path
 ) -> None:
-    www = tmp_path / "www"
+    if "fpm" not in VARIANTS_LIST:
+        pytest.skip("fpm variant excluded via OPENELS_PHP_VARIANTS")
+    recipe = _load_php_recipe(series)
+    img = php_image_resolver(series, "fpm")
+
+    www = tmp_path / f"www-fpm-{series}"
     www.mkdir()
     (www / "index.php").write_text(
         '<?php header("Content-Type: application/json"); echo json_encode(["sapi" => PHP_SAPI, "ver" => PHP_VERSION]);',
         encoding="utf-8",
     )
-    c_fpm = docker_cleanup.track_container(docker_cleanup.unique("php81fpm"))
+    c_fpm = docker_cleanup.track_container(docker_cleanup.unique(f"php{series.replace('.', '')}fpm"))
     run_cmd(
         [
             "docker",
@@ -211,7 +262,7 @@ def test_g2_fpm_live_fastcgi_request(
             "127.0.0.1::9000",
             "-v",
             f"{www}:/var/www/html:ro",
-            runtime_php81_fpm_image,
+            img,
         ]
     )
     port_line = run_cmd(["docker", "port", c_fpm, "9000/tcp"]).stdout.strip().splitlines()[0]
@@ -227,14 +278,97 @@ def test_g2_fpm_live_fastcgi_request(
         except OSError:
             time.sleep(0.5)
     assert '"sapi":"fpm-fcgi"' in response
-    assert '"ver":"8.1.34"' in response
+    assert f'"ver":"{recipe.upstream.upstream_base_version}"' in response
 
 
+@pytest.mark.parametrize("series", SERIES_LIST)
+def test_g2_apache_mpm_prefork_single_abi_and_live_http(
+    series: str, php_image_resolver, docker_cleanup: DockerCleanup, tmp_path: Path
+) -> None:
+    if "apache" not in VARIANTS_LIST:
+        pytest.skip("apache variant excluded via OPENELS_PHP_VARIANTS")
+    recipe = _load_php_recipe(series)
+    img = php_image_resolver(series, "apache")
+
+    # 1. Verify mpm_prefork + mod_php loaded & single OpenSSL 3 ABI on libphp*.so
+    mod_check = run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            img,
+            "-c",
+            r"""
+            set -eu
+            apache2ctl -M 2>&1 | grep -q 'mpm_prefork'
+            apache2ctl -M 2>&1 | grep -qE 'php7?_module'
+            libs="$(ldd /usr/lib/apache2/modules/libphp*.so /usr/local/bin/php 2>/dev/null | grep -E 'libssl|libcrypto' || true)"
+            echo "$libs" | grep -q 'libssl.so.3'
+            if echo "$libs" | grep -q 'libssl.so.1.1\|libcrypto.so.1.1'; then
+              echo "DUAL OPENSSL ABI DETECTED IN APACHE MOD_PHP!" >&2
+              exit 1
+            fi
+            """,
+        ]
+    )
+    assert mod_check.returncode == 0
+
+    # 2. Live HTTP 200 test serving PHP via Apache2
+    www = tmp_path / f"www-apache-{series}"
+    www.mkdir()
+    (www / "index.php").write_text(
+        '<?php header("Content-Type: application/json"); '
+        'echo json_encode(["sapi" => PHP_SAPI, "ver" => PHP_VERSION, "openssl" => OPENSSL_VERSION_TEXT]);',
+        encoding="utf-8",
+    )
+    c_ap = docker_cleanup.track_container(docker_cleanup.unique(f"php{series.replace('.', '')}apache"))
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            c_ap,
+            "-p",
+            "127.0.0.1::80",
+            "-v",
+            f"{www}:/var/www/html:ro",
+            img,
+        ]
+    )
+    port_line = run_cmd(["docker", "port", c_ap, "80/tcp"]).stdout.strip().splitlines()[0]
+    host_port = int(port_line.rsplit(":", 1)[-1])
+
+    deadline = time.monotonic() + 30
+    body = ""
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{host_port}/index.php", timeout=5) as resp:
+                if resp.status == 200:
+                    body = resp.read().decode("utf-8")
+                    break
+        except Exception:
+            time.sleep(0.5)
+    assert body != "", "Apache failed to respond HTTP 200 in time"
+    payload = json.loads(body)
+    assert payload["sapi"] == "apache2handler"
+    assert payload["ver"] == recipe.upstream.upstream_base_version
+    assert "OpenSSL 3." in payload["openssl"]
+
+
+@pytest.mark.parametrize("series", SERIES_LIST)
 def test_g2_cross_container_pdo_tls13_to_mysql80(
+    series: str,
     mysql80_image: str,
-    runtime_php81_cli_image: str,
+    php_image_resolver,
     docker_cleanup: DockerCleanup,
 ) -> None:
+    if "cli" not in VARIANTS_LIST:
+        pytest.skip("cli variant excluded via OPENELS_PHP_VARIANTS")
+    img = php_image_resolver(series, "cli")
+
     net = docker_cleanup.track_network(docker_cleanup.unique("xstack"))
     c_db = docker_cleanup.track_container(docker_cleanup.unique("xmysql"))
     run_cmd(["docker", "network", "create", net])
@@ -283,7 +417,7 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
             net,
             "--entrypoint",
             "/bin/sh",
-            runtime_php81_cli_image,
+            img,
             "-c",
             php_cmd,
         ],
@@ -295,50 +429,54 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
     assert data["cipher"] != ""
 
 
+@pytest.mark.parametrize("series,variant", SERIES_VARIANT_PAIRS)
 def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
-    runtime_php81_cli_image: str,
-    runtime_php81_fpm_image: str,
+    series: str,
+    variant: str,
+    php_image_resolver,
     repo_root: Path,
     tmp_path: Path,
 ) -> None:
     if not shutil.which("trivy") or not shutil.which("syft"):
         pytest.skip("trivy and syft are required for G4/G5 supply-chain tests")
 
-    for img, variant in ((runtime_php81_cli_image, "cli"), (runtime_php81_fpm_image, "fpm")):
-        trivy_out = tmp_path / f"trivy_php81_{variant}.json"
-        run_cmd(
-            [
-                "trivy",
-                "image",
-                "--ignore-unfixed",
-                "--severity",
-                "CRITICAL,HIGH",
-                "--format",
-                "json",
-                "-o",
-                str(trivy_out),
-                img,
-            ],
-            timeout=300,
-        )
-        trivy_data = json.loads(trivy_out.read_text(encoding="utf-8"))
-        vulns = [
-            v
-            for r in trivy_data.get("Results", [])
-            for v in (r.get("Vulnerabilities") or [])
-        ]
-        assert vulns == [], (
-            f"Expected 0 fixable CRITICAL/HIGH OS CVEs in 8.1-{variant}, found: "
-            f"{[(v['PkgName'], v['VulnerabilityID']) for v in vulns]}"
-        )
+    recipe = _load_php_recipe(series)
+    img = php_image_resolver(series, variant)
+    slug = f"{series.replace('.', '_')}_{variant}"
 
-    # Custom SPDX + OpenVEX + GPL manifest verification on fpm image
-    syft_out = tmp_path / "syft_php81_fpm.spdx.json"
-    run_cmd(["syft", runtime_php81_fpm_image, "-o", f"spdx-json={syft_out}"], timeout=300)
+    trivy_out = tmp_path / f"trivy_php_{slug}.json"
+    run_cmd(
+        [
+            "trivy",
+            "image",
+            "--ignore-unfixed",
+            "--severity",
+            "CRITICAL,HIGH",
+            "--format",
+            "json",
+            "-o",
+            str(trivy_out),
+            img,
+        ],
+        timeout=300,
+    )
+    trivy_data = json.loads(trivy_out.read_text(encoding="utf-8"))
+    vulns = [
+        v
+        for r in trivy_data.get("Results", [])
+        for v in (r.get("Vulnerabilities") or [])
+    ]
+    assert vulns == [], (
+        f"Expected 0 fixable CRITICAL/HIGH OS CVEs in {series}-{variant}, found: "
+        f"{[(v['PkgName'], v['VulnerabilityID']) for v in vulns]}"
+    )
 
-    merged_spdx = tmp_path / "merged_php81_fpm.spdx.json"
-    vex_out = tmp_path / "php81_fpm.openvex.json"
-    gpl_out = tmp_path / "php81_fpm.gpl-source-manifest.json"
+    syft_out = tmp_path / f"syft_php_{slug}.spdx.json"
+    run_cmd(["syft", img, "-o", f"spdx-json={syft_out}"], timeout=300)
+
+    merged_spdx = tmp_path / f"merged_php_{slug}.spdx.json"
+    vex_out = tmp_path / f"php_{slug}.openvex.json"
+    gpl_out = tmp_path / f"php_{slug}.gpl-source-manifest.json"
     fake_digest = "sha256:" + "1" * 64
 
     run_cmd(
@@ -350,13 +488,13 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
             "openels",
             "sbom-vex",
             "--recipe",
-            str(repo_root / "recipes/runtime-php/8.1.yaml"),
+            str(repo_root / f"recipes/runtime-php/{series}.yaml"),
             "--image-ref",
-            runtime_php81_fpm_image,
+            img,
             "--image-digest",
             fake_digest,
             "--variant",
-            "fpm",
+            variant,
             "--syft-spdx",
             str(syft_out),
             "--out-spdx",
@@ -366,9 +504,10 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
         ]
     )
     spdx = json.loads(merged_spdx.read_text(encoding="utf-8"))
-    custom = [p for p in spdx["packages"] if p.get("SPDXID") == "SPDXRef-OpenELS-for-PHP-8-1-fpm"]
+    expected_spdx_id = f"SPDXRef-OpenELS-for-PHP-{series.replace('.', '-')}-{variant}"
+    custom = [p for p in spdx["packages"] if p.get("SPDXID") == expected_spdx_id]
     assert len(custom) == 1
-    assert "pkg:generic/openels-for-php@8.1.34" in custom[0]["externalRefs"][0]["referenceLocator"]
+    assert f"pkg:generic/openels-for-php@{recipe.upstream.upstream_base_version}" in custom[0]["externalRefs"][0]["referenceLocator"]
 
     vex = json.loads(vex_out.read_text(encoding="utf-8"))
     assert vex["@context"] == "https://openvex.dev/ns/v0.2.0"
@@ -384,17 +523,17 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
             "--repo-root",
             str(repo_root),
             "--recipe",
-            str(repo_root / "recipes/runtime-php/8.1.yaml"),
+            str(repo_root / f"recipes/runtime-php/{series}.yaml"),
             "--image-ref",
-            runtime_php81_fpm_image,
+            img,
             "--image-digest",
             fake_digest,
             "--image-local-tag",
-            runtime_php81_fpm_image,
+            img,
             "--out",
             str(gpl_out),
         ]
     )
     manifest = json.loads(gpl_out.read_text(encoding="utf-8"))
     assert manifest["gpl_lgpl_source_package_count"] >= 15
-    assert manifest["base_image"]["apt_snapshot"] == "20261214T120000Z"
+    assert manifest["base_image"]["apt_snapshot"] == recipe.base_image.apt_snapshot

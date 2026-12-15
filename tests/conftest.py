@@ -107,28 +107,28 @@ def mysql80_image() -> str:
 
 
 @pytest.fixture(scope="session")
-def runtime_php81_cli_image() -> str:
-    override = os.environ.get("OPENELS_PHP81_CLI_IMAGE")
-    if override:
-        return override
-    tag = "openels-test/els-for-php:8.1-cli"
-    run_cmd(
-        ["docker", "build", "-f", "8.1/cli/Dockerfile", "-t", tag, "."],
-        cwd=REPO_ROOT / "images" / "runtime-php",
-        timeout=1200,
-    )
-    return tag
+def php_image_resolver():
+    """Return a cached resolver get_image(series, variant) honoring CI env overrides."""
+    built: dict[tuple[str, str], str] = {}
 
+    def _get(series: str, variant: str) -> str:
+        key = (series, variant)
+        if key in built:
+            return built[key]
+        # Primary env var convention: OPENELS_PHP_7_4_CLI_IMAGE, OPENELS_PHP_8_1_APACHE_IMAGE, etc.
+        env_key = f"OPENELS_PHP_{series.replace('.', '_')}_{variant.upper()}_IMAGE"
+        legacy_key = f"OPENELS_PHP{series.replace('.', '')}_{variant.upper()}_IMAGE"
+        override = os.environ.get(env_key) or os.environ.get(legacy_key)
+        if override:
+            built[key] = override
+            return override
+        tag = f"openels-test/els-for-php:{series}-{variant}"
+        run_cmd(
+            ["docker", "build", "-f", f"{series}/{variant}/Dockerfile", "-t", tag, "."],
+            cwd=REPO_ROOT / "images" / "runtime-php",
+            timeout=1200,
+        )
+        built[key] = tag
+        return tag
 
-@pytest.fixture(scope="session")
-def runtime_php81_fpm_image() -> str:
-    override = os.environ.get("OPENELS_PHP81_FPM_IMAGE")
-    if override:
-        return override
-    tag = "openels-test/els-for-php:8.1-fpm"
-    run_cmd(
-        ["docker", "build", "-f", "8.1/fpm/Dockerfile", "-t", tag, "."],
-        cwd=REPO_ROOT / "images" / "runtime-php",
-        timeout=1200,
-    )
-    return tag
+    return _get

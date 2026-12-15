@@ -7,12 +7,14 @@
 
 ---
 
-## Phase 1A Active Images
+## Active Production Images
 
-| Stack | Floating Tag | Immutable Tag (Recommended for Prod) | Upstream Security Source | Architectures |
+| Stack | Floating Tags | Immutable Tags (Recommended for Prod) | Upstream Security Source | Architectures |
 | --- | --- | --- | --- | --- |
-| **MySQL 8.0** *(compatible)* | `ghcr.io/open-els/mysql-compat:8.0` | `ghcr.io/open-els/mysql-compat:8.0.46-ubuntu24.04.6-r1` | Canonical Ubuntu 24.04 LTS (`noble/main`, Standard Support through `2029-06`) | `linux/amd64`, `linux/arm64` |
-| **OpenELS for PHP 8.1** | `ghcr.io/open-els/els-for-php:8.1-cli`<br>`ghcr.io/open-els/els-for-php:8.1-fpm` | `ghcr.io/open-els/els-for-php:8.1.34-sec20261204-cli-r1`<br>`ghcr.io/open-els/els-for-php:8.1.34-sec20261204-fpm-r1` | `remicollet/php-src-security` (`PHP-8.1-security-backports`) on Debian 12 snapshot | `linux/amd64`, `linux/arm64` |
+| **MySQL 8.0** *(compatible)* | `ghcr.io/open-els/mysql-compat:8.0`<br>`ghcr.io/open-els/mysql-compat:8.0-ubuntu24.04` | `ghcr.io/open-els/mysql-compat:8.0.46-ubuntu24.04.6-r1` | Canonical Ubuntu 24.04 LTS (`noble/main`, Standard Support through `2029-06`) | `linux/amd64`, `linux/arm64` |
+| **OpenELS for PHP 8.1** | `ghcr.io/open-els/els-for-php:8.1-cli`<br>`ghcr.io/open-els/els-for-php:8.1-fpm`<br>`ghcr.io/open-els/els-for-php:8.1-apache` | `ghcr.io/open-els/els-for-php:8.1.34-sec20261204-{cli,fpm,apache}-r1` | `remicollet/php-src-security` (`PHP-8.1-security-backports`, native OpenSSL 3) | `linux/amd64`, `linux/arm64` |
+| **OpenELS for PHP 8.0** | `ghcr.io/open-els/els-for-php:8.0-cli`<br>`ghcr.io/open-els/els-for-php:8.0-fpm`<br>`ghcr.io/open-els/els-for-php:8.0-apache` | `ghcr.io/open-els/els-for-php:8.0.30-sec20261204-{cli,fpm,apache}-r1` | `remicollet/php-src-security` (`PHP-8.0-security-backports`) + Debian Salsa OpenSSL 3 minimal patches | `linux/amd64`, `linux/arm64` |
+| **OpenELS for PHP 7.4** | `ghcr.io/open-els/els-for-php:7.4-cli`<br>`ghcr.io/open-els/els-for-php:7.4-fpm`<br>`ghcr.io/open-els/els-for-php:7.4-apache` | `ghcr.io/open-els/els-for-php:7.4.33-sec20261204-{cli,fpm,apache}-r1` | `remicollet/php-src-security` (`PHP-7.4-security-backports`) + Debian Salsa OpenSSL 3 minimal patches | `linux/amd64`, `linux/arm64` |
 
 *(No cross-major `latest` tags are published to prevent accidental major-version upgrades.)*
 
@@ -51,9 +53,9 @@ gh attestation verify "oci://ghcr.io/open-els/mysql-compat@sha256:<DIGEST>" \
   - `myisam_recover_options`: `BACKUP` (Ubuntu default) vs `OFF` (official)
   - Disabled `ndbcluster`/`ndbinfo` plugins are not compiled in Ubuntu's package.
 
-### OpenELS for PHP 8.1 (`ghcr.io/open-els/els-for-php:8.1-{cli,fpm}`)
-- **Drop-in tested against official `php:8.1-{cli,fpm}`**: Preserves `$PHPIZE_DEPS`, `/usr/local/etc/php`, `/usr/src/php.tar.xz` (patched source), `docker-php-entrypoint`, `docker-php-ext-install`, `docker-php-ext-enable`, `docker-php-ext-configure`, `docker-php-source`, and `pecl`.
-- **Single OpenSSL 3 ABI**: All binaries and compiled extensions link exclusively against Debian 12's maintained OpenSSL 3.0.
+### OpenELS for PHP 7.4 / 8.0 / 8.1 (`ghcr.io/open-els/els-for-php:{7.4,8.0,8.1}-{cli,fpm,apache}`)
+- **Drop-in tested against official `php:{7.4,8.0,8.1}-{cli,fpm,apache}`**: Preserves `$PHPIZE_DEPS`, `/usr/local/etc/php`, `/usr/src/php.tar.xz` (patched source), `docker-php-entrypoint`, `docker-php-ext-install`, `docker-php-ext-enable`, `docker-php-ext-configure`, `docker-php-source`, `apache2-foreground` (`mpm_prefork`), and `pecl`.
+- **Single OpenSSL 3 ABI**: All binaries, Apache `mod_php` (`libphp*.so`), and compiled extensions link exclusively against Debian 12's maintained OpenSSL 3.0. For 7.4 and 8.0, only Ondřej Surý's minimal Debian Salsa OpenSSL 3 compatibility patches (SHA256-locked in `images/runtime-php/common/patches/MANIFEST.json`) are applied.
 - **Two-Layer Transparency**: Trivy scans the Debian 12 OS layer; the source-compiled runtime layer is tracked via custom SPDX SBOM + OpenVEX v0.2.0 published in every GitHub Release.
 
 ---

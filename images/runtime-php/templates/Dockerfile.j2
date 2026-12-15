@@ -119,7 +119,8 @@ RUN set -eux; \
       libsqlite3-dev \
       libssl-dev \
       libxml2-dev \
-      zlib1g-dev{% if variant == "apache" %} \
+      zlib1g-dev{% if recipe.upstream.extra_patches %} \
+      patch{% endif %}{% if variant == "apache" %} \
       apache2-dev{% endif %}; \
     mkdir -p /usr/src/php; \
     cd /usr/src/php; \
@@ -131,6 +132,9 @@ RUN set -eux; \
     echo "{{ p.sha256 }}  /tmp/openels-patches/{{ p.file }}" | sha256sum -c -; \
     patch -p1 < "/tmp/openels-patches/{{ p.file }}"; \
 {% endfor %}
+{% if recipe.upstream.extra_patches %}
+    cp /tmp/openels-patches/MANIFEST.json /usr/share/doc/openels/PATCH-MANIFEST.json; \
+{% endif %}
     cp LICENSE /usr/share/doc/openels/PHP-LICENSE-3.01; \
     cp Zend/LICENSE /usr/share/doc/openels/ZEND-LICENSE; \
     cp NEWS /usr/share/doc/openels/UPSTREAM-NEWS; \
@@ -185,7 +189,11 @@ RUN set -eux; \
     # Retain PHPIZE_DEPS (in savedAptMark) and runtime shared libs, purge build-only -dev & git
     apt-mark auto '.*' > /dev/null; \
     [ -z "$savedAptMark" ] || apt-mark manual $savedAptMark; \
+{% if variant == "apache" %}
+    find /usr/local /usr/lib/apache2/modules -type f \( -executable -o -name 'libphp*.so' \) -exec ldd '{}' ';' 2>/dev/null \
+{% else %}
     find /usr/local -type f -executable -exec ldd '{}' ';' \
+{% endif %}
       | awk '/=>/ { so = $(NF-1); if (index(so, "/usr/local/") == 1) { next }; gsub("^/(usr/)?", "", so); printf "*%s\n", so }' \
       | sort -u \
       | xargs -r dpkg-query --search \

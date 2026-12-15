@@ -32,10 +32,23 @@ from openels.watch import (
 
 def test_all_committed_recipes_validate(repo_root: Path) -> None:
     recipes = load_all_recipes(repo_root)
-    assert len(recipes) >= 2
+    assert len(recipes) >= 4
     types = {(r.product_type, r.series) for _, r in recipes}
     assert ("mysql", "8.0") in types
+    assert ("runtime-php", "7.4") in types
+    assert ("runtime-php", "8.0") in types
     assert ("runtime-php", "8.1") in types
+    # Verify all extra_patches exist and match declared SHA256
+    from openels.verify_source import sha256_file
+
+    patches_root = repo_root / "images" / "runtime-php" / "common" / "patches"
+    for _, recipe in recipes:
+        if isinstance(recipe, RuntimePhpRecipe):
+            assert set(recipe.variants) == {"cli", "fpm", "apache"}
+            for p in recipe.upstream.extra_patches:
+                pf = patches_root / p.file
+                assert pf.is_file(), f"Missing patch file: {pf}"
+                assert sha256_file(pf) == p.sha256
 
 
 def test_rendered_files_have_zero_drift(repo_root: Path) -> None:
