@@ -249,11 +249,7 @@ RUN set -eux; \\
     data = json.loads(res.stdout)
     assert data["status"] == "ok"
     assert "OpenSSL 3." in data["openssl"]
-    recipe = _load_php_recipe(series)
-    if recipe.upstream.openssl3_native:
-        assert data["ec_has_raw_d"] is True
-    else:
-        assert data["ec_has_raw_d"] is False
+    assert data["ec_has_raw_d"] is True
 
 
 @pytest.mark.parametrize("series", SERIES_LIST)
