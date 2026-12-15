@@ -56,12 +56,16 @@ jobs:
           dockerfile: images/mysql/8.0/Dockerfile
           config: .hadolint.yaml
 
-      - name: Hadolint OpenELS for PHP 8.1 Dockerfiles
+      - name: Hadolint OpenELS for PHP 8.1 CLI Dockerfile
         uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
         with:
-          dockerfile: |
-            images/runtime-php/8.1/cli/Dockerfile
-            images/runtime-php/8.1/fpm/Dockerfile
+          dockerfile: images/runtime-php/8.1/cli/Dockerfile
+          config: .hadolint.yaml
+
+      - name: Hadolint OpenELS for PHP 8.1 FPM Dockerfile
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
+        with:
+          dockerfile: images/runtime-php/8.1/fpm/Dockerfile
           config: .hadolint.yaml
 
   container-qa:

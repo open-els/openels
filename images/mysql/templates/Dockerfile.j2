@@ -20,7 +20,7 @@ LABEL org.opencontainers.image.title="OpenELS MySQL {{ recipe.series }} Compat" 
       org.openels.upstream.provider="{{ recipe.upstream.provider }}" \
       org.openels.upstream.snapshot="${APT_SNAPSHOT}" \
       org.openels.upstream.package="mysql-server-{{ recipe.series }}=${MYSQL_PKG_VERSION}" \
-      org.openels.upstream.support_until="{{ recipe.upstream.support_until }}"
+      org.openels.upstream.support-until="{{ recipe.upstream.support_until }}"
 
 RUN set -eux; \
     # 1. Pre-create fixed UID/GID 999 matching official docker-library/mysql

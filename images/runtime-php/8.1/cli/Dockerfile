@@ -36,8 +36,8 @@ LABEL org.opencontainers.image.title="OpenELS for PHP 8.1 (cli)" \
       org.openels.upstream.repository="https://github.com/remicollet/php-src-security" \
       org.openels.upstream.branch="PHP-8.1-security-backports" \
       org.openels.upstream.commit="8acdc6cbe21d989693173fd31f214a46e8d053c5" \
-      org.openels.upstream.base_version="8.1.34" \
-      org.openels.upstream.patch_level="sec20261204" \
+      org.openels.upstream.base-version="8.1.34" \
+      org.openels.upstream.patch-level="sec20261204" \
       org.openels.upstream.snapshot="${DEBIAN_SNAPSHOT}"
 
 # 1. Pin Debian 12 snapshot & upgrade base OS to eliminate fixable OS CVEs

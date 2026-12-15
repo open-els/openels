@@ -40,8 +40,8 @@ LABEL org.opencontainers.image.title="OpenELS for PHP {{ recipe.series }} ({{ va
       org.openels.upstream.repository="{{ recipe.upstream.repository }}" \
       org.openels.upstream.branch="{{ recipe.upstream.branch }}" \
       org.openels.upstream.commit="{{ recipe.upstream.commit }}" \
-      org.openels.upstream.base_version="{{ recipe.upstream.upstream_base_version }}" \
-      org.openels.upstream.patch_level="{{ recipe.upstream.patch_level }}" \
+      org.openels.upstream.base-version="{{ recipe.upstream.upstream_base_version }}" \
+      org.openels.upstream.patch-level="{{ recipe.upstream.patch_level }}" \
       org.openels.upstream.snapshot="${DEBIAN_SNAPSHOT}"
 
 # 1. Pin Debian 12 snapshot & upgrade base OS to eliminate fixable OS CVEs
