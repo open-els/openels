@@ -307,7 +307,7 @@ jobs:
 
           # Assemble multi-arch index per active variant and write bundle/digests.json
           uv run --project tools python - <<'PY'
-          import json, os, subprocess
+          import json, os, subprocess, time
           from pathlib import Path
 
           series_id = os.environ["SERIES_ID"]
@@ -325,10 +325,20 @@ jobs:
                   ["docker", "buildx", "imagetools", "create", "-t", cand_tag, f"{repo}@{d_amd}", f"{repo}@{d_arm}"],
                   check=True,
               )
-              idx = subprocess.check_output(
-                  ["docker", "buildx", "imagetools", "inspect", cand_tag, "--format", "{{json .Manifest.Digest}}"],
-                  text=True,
-              ).strip().strip('"')
+              # Retry inspect to tolerate brief GHCR manifest propagation lag (~0.5-3s)
+              idx = ""
+              for attempt in range(1, 6):
+                  p = subprocess.run(
+                      ["docker", "buildx", "imagetools", "inspect", cand_tag, "--format", "{{json .Manifest.Digest}}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if p.returncode == 0 and p.stdout.strip():
+                      idx = p.stdout.strip().strip('"')
+                      break
+                  time.sleep(2 * attempt)
+              if not idx:
+                  raise RuntimeError(f"Failed to inspect assembled manifest {cand_tag}: {p.stderr}")
               digests[v] = idx
               print(f"Assembled {target} -> {idx}")
 
