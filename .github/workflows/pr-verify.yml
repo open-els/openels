@@ -4,6 +4,19 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      stack:
+        description: "Stack slice to build and test"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - mysql-8.0
+          - runtime-all
+          - runtime-7.4
+          - runtime-8.0
+          - runtime-8.1
 
 permissions: {}
 
@@ -17,11 +30,15 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      qa_matrix: ${{ steps.plan.outputs.qa_matrix }}
+      has_qa: ${{ steps.plan.outputs.has_qa }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -31,7 +48,7 @@ jobs:
       - name: Sync Python toolchain
         run: uv sync --project tools --frozen
 
-      - name: Validate recipes and G5 legal gates
+      - name: Validate recipes, patch SHA256s, and G5 legal gates
         run: uv run --project tools openels validate --repo-root .
 
       - name: Check rendered Dockerfile and API drift
@@ -48,41 +65,109 @@ jobs:
             images/runtime-php/common/scripts/docker-php-source \
             images/runtime-php/common/scripts/docker-php-ext-configure \
             images/runtime-php/common/scripts/docker-php-ext-install \
-            images/runtime-php/common/scripts/docker-php-ext-enable
+            images/runtime-php/common/scripts/docker-php-ext-enable \
+            images/runtime-php/common/scripts/apache2-foreground
 
-      - name: Hadolint rendered Dockerfiles
+      - name: Hadolint all rendered Dockerfiles
         uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
         with:
-          dockerfile: images/mysql/8.0/Dockerfile
+          recursive: true
           config: .hadolint.yaml
 
-      - name: Hadolint OpenELS for PHP 8.1 CLI Dockerfile
-        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
-        with:
-          dockerfile: images/runtime-php/8.1/cli/Dockerfile
-          config: .hadolint.yaml
+      - name: Compute path-filtered dual-arch QA matrix
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          INPUT_STACK: ${{ inputs.stack || 'all' }}
+        run: |
+          uv run --project tools python - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          from openels.models import MysqlRecipe, RuntimePhpRecipe, load_all_recipes
 
-      - name: Hadolint OpenELS for PHP 8.1 FPM Dockerfile
-        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
-        with:
-          dockerfile: images/runtime-php/8.1/fpm/Dockerfile
-          config: .hadolint.yaml
+          recipes = [r for _, r in load_all_recipes(Path("."))]
+          php_series = sorted(r.series for r in recipes if isinstance(r, RuntimePhpRecipe))
+          mysql_series = sorted(r.series for r in recipes if isinstance(r, MysqlRecipe))
+
+          event = os.environ["EVENT_NAME"]
+          selected_mysql: set[str] = set()
+          selected_php: set[str] = set()
+
+          if event == "workflow_dispatch":
+              st = os.environ.get("INPUT_STACK", "all")
+              if st == "all":
+                  selected_mysql.update(mysql_series)
+                  selected_php.update(php_series)
+              elif st == "mysql-8.0":
+                  selected_mysql.add("8.0")
+              elif st == "runtime-all":
+                  selected_php.update(php_series)
+              elif st.startswith("runtime-"):
+                  selected_php.add(st.removeprefix("runtime-"))
+          else:
+              base_ref = os.environ.get("BASE_REF", "main")
+              diff_out = subprocess.check_output(
+                  ["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"],
+                  text=True,
+              )
+              changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
+              print("Changed files:", changed)
+              for f in changed:
+                  if f.startswith(("tools/", ".github/workflows/pr-verify.yml", "tests/conftest.py", "pytest.ini")):
+                      selected_mysql.update(mysql_series)
+                      selected_php.update(php_series)
+                      break
+                  if f.startswith(("recipes/mysql/", "images/mysql/", "tests/test_mysql80_container.py")):
+                      selected_mysql.update(mysql_series)
+                  if f.startswith(("images/runtime-php/templates/", "images/runtime-php/common/", "tests/test_runtime_php_container.py")):
+                      selected_php.update(php_series)
+                  for s in php_series:
+                      if f == f"recipes/runtime-php/{s}.yaml" or f.startswith(f"images/runtime-php/{s}/"):
+                          selected_php.add(s)
+
+          arches = [
+              ("amd64", "ubuntu-24.04", "64bit", "amd64"),
+              ("arm64", "ubuntu-24.04-arm", "ARM64", "arm64"),
+          ]
+          include = []
+          for s in sorted(selected_mysql):
+              for arch, runner, trivy_arch, syft_arch in arches:
+                  include.append({
+                      "stack_type": "mysql",
+                      "series": s,
+                      "label": f"mysql-{s}",
+                      "arch": arch,
+                      "runner": runner,
+                      "trivy_arch": trivy_arch,
+                      "syft_arch": syft_arch,
+                  })
+          for s in sorted(selected_php):
+              for arch, runner, trivy_arch, syft_arch in arches:
+                  include.append({
+                      "stack_type": "runtime-php",
+                      "series": s,
+                      "label": f"php-{s}",
+                      "arch": arch,
+                      "runner": runner,
+                      "trivy_arch": trivy_arch,
+                      "syft_arch": syft_arch,
+                  })
+
+          out = Path(os.environ["GITHUB_OUTPUT"])
+          with out.open("a", encoding="utf-8") as fh:
+              fh.write(f"has_qa={'true' if include else 'false'}\n")
+              fh.write(f"qa_matrix={json.dumps({'include': include}, separators=(',', ':'))}\n")
+          print(f"Planned {len(include)} container QA job(s): {[i['label'] + '/' + i['arch'] for i in include]}")
+          PY
 
   container-qa:
-    name: Container Build & E2E QA (${{ matrix.arch }})
+    name: Container QA (${{ matrix.label }} / ${{ matrix.arch }})
     needs: lint-and-unit
+    if: needs.lint-and-unit.outputs.has_qa == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-            trivy_arch: 64bit
-            syft_arch: amd64
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            trivy_arch: ARM64
-            syft_arch: arm64
+      matrix: ${{ fromJson(needs.lint-and-unit.outputs.qa_matrix) }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -116,39 +201,68 @@ jobs:
             | tar -xz -C "${HOME}/.local/bin" syft
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
-      - name: Build MySQL 8.0 Compat image (native ${{ matrix.arch }})
+      - name: Build MySQL ${{ matrix.series }} Compat image (native ${{ matrix.arch }})
+        if: matrix.stack_type == 'mysql'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          context: images/mysql/8.0
-          file: images/mysql/8.0/Dockerfile
+          context: images/mysql/${{ matrix.series }}
+          file: images/mysql/${{ matrix.series }}/Dockerfile
           load: true
-          tags: openels-pr/mysql-compat:8.0
-          cache-from: type=gha,scope=mysql80-${{ matrix.arch }}
-          cache-to: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('type=gha,mode=max,scope=mysql80-{0}', matrix.arch) || '' }}
+          tags: openels-pr/mysql-compat:${{ matrix.series }}
+          cache-from: type=gha,scope=mysql-${{ matrix.series }}-${{ matrix.arch }}
+          cache-to: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=gha,mode=max,scope=mysql-{0}-{1}', matrix.series, matrix.arch) || '' }}
 
-      - name: Build OpenELS for PHP 8.1 CLI image (native ${{ matrix.arch }})
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: images/runtime-php
-          file: images/runtime-php/8.1/cli/Dockerfile
-          load: true
-          tags: openels-pr/els-for-php:8.1-cli
-          cache-from: type=gha,scope=runtime81-cli-${{ matrix.arch }}
-          cache-to: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('type=gha,mode=max,scope=runtime81-cli-{0}', matrix.arch) || '' }}
-
-      - name: Build OpenELS for PHP 8.1 FPM image (native ${{ matrix.arch }})
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: images/runtime-php
-          file: images/runtime-php/8.1/fpm/Dockerfile
-          load: true
-          tags: openels-pr/els-for-php:8.1-fpm
-          cache-from: type=gha,scope=runtime81-fpm-${{ matrix.arch }}
-          cache-to: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('type=gha,mode=max,scope=runtime81-fpm-{0}', matrix.arch) || '' }}
-
-      - name: Run full G1-G5 container QA suite
+      - name: Run MySQL ${{ matrix.series }} G1-G5 QA suite
+        if: matrix.stack_type == 'mysql'
         env:
-          OPENELS_MYSQL80_IMAGE: openels-pr/mysql-compat:8.0
-          OPENELS_PHP81_CLI_IMAGE: openels-pr/els-for-php:8.1-cli
-          OPENELS_PHP81_FPM_IMAGE: openels-pr/els-for-php:8.1-fpm
-        run: uv run --project tools pytest -v -m container tests/
+          OPENELS_MYSQL80_IMAGE: openels-pr/mysql-compat:${{ matrix.series }}
+        run: uv run --project tools pytest -v -m container tests/test_mysql80_container.py
+
+      - name: Build OpenELS for PHP ${{ matrix.series }} CLI image (native ${{ matrix.arch }})
+        if: matrix.stack_type == 'runtime-php'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images/runtime-php
+          file: images/runtime-php/${{ matrix.series }}/cli/Dockerfile
+          load: true
+          tags: openels-pr/els-for-php:${{ matrix.series }}-cli
+          cache-from: type=gha,scope=runtime-${{ matrix.series }}-cli-${{ matrix.arch }}
+          cache-to: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=gha,mode=max,scope=runtime-{0}-cli-{1}', matrix.series, matrix.arch) || '' }}
+
+      - name: Build OpenELS for PHP ${{ matrix.series }} FPM image (native ${{ matrix.arch }})
+        if: matrix.stack_type == 'runtime-php'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images/runtime-php
+          file: images/runtime-php/${{ matrix.series }}/fpm/Dockerfile
+          load: true
+          tags: openels-pr/els-for-php:${{ matrix.series }}-fpm
+          cache-from: type=gha,scope=runtime-${{ matrix.series }}-fpm-${{ matrix.arch }}
+          cache-to: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=gha,mode=max,scope=runtime-{0}-fpm-{1}', matrix.series, matrix.arch) || '' }}
+
+      - name: Build OpenELS for PHP ${{ matrix.series }} Apache image (native ${{ matrix.arch }})
+        if: matrix.stack_type == 'runtime-php'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images/runtime-php
+          file: images/runtime-php/${{ matrix.series }}/apache/Dockerfile
+          load: true
+          tags: openels-pr/els-for-php:${{ matrix.series }}-apache
+          cache-from: type=gha,scope=runtime-${{ matrix.series }}-apache-${{ matrix.arch }}
+          cache-to: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=gha,mode=max,scope=runtime-{0}-apache-{1}', matrix.series, matrix.arch) || '' }}
+
+      - name: Run OpenELS for PHP ${{ matrix.series }} G1-G5 QA suite (cli + fpm + apache)
+        if: matrix.stack_type == 'runtime-php'
+        env:
+          SERIES: ${{ matrix.series }}
+          OPENELS_PHP_SERIES: ${{ matrix.series }}
+          OPENELS_PHP_VARIANTS: cli,fpm,apache
+          OPENELS_MYSQL80_IMAGE: ghcr.io/open-els/mysql-compat:8.0
+        run: |
+          set -eux
+          KEY="${SERIES/./_}"
+          export "OPENELS_PHP_${KEY}_CLI_IMAGE=openels-pr/els-for-php:${SERIES}-cli"
+          export "OPENELS_PHP_${KEY}_FPM_IMAGE=openels-pr/els-for-php:${SERIES}-fpm"
+          export "OPENELS_PHP_${KEY}_APACHE_IMAGE=openels-pr/els-for-php:${SERIES}-apache"
+          docker pull "${OPENELS_MYSQL80_IMAGE}"
+          uv run --project tools pytest -v -m container tests/test_runtime_php_container.py

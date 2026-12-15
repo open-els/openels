@@ -12,6 +12,7 @@ architectures:
 variants:
   - cli
   - fpm
+  - apache
 
 base_image:
   repository: docker.io/library/debian

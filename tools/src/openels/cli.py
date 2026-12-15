@@ -14,7 +14,7 @@ from openels.sbom_vex import (
     merge_custom_spdx,
     parse_dpkg_inspection_tsv,
 )
-from openels.verify_source import verify_mysql_sources
+from openels.verify_source import sha256_file, verify_mysql_sources
 from openels.watch import (
     BaseWatchReport,
     WatchReport,
@@ -33,8 +33,22 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         return 1
     for path, recipe in recipes:
         rel = path.relative_to(repo_root).as_posix()
+        if isinstance(recipe, RuntimePhpRecipe):
+            patches_root = repo_root / "images" / "runtime-php" / "common" / "patches"
+            for patch_ref in recipe.upstream.extra_patches:
+                patch_file = patches_root / patch_ref.file
+                if not patch_file.is_file():
+                    raise FileNotFoundError(
+                        f"Missing patch referenced by {rel}: {patch_file.relative_to(repo_root).as_posix()}"
+                    )
+                actual_sha = sha256_file(patch_file)
+                if actual_sha != patch_ref.sha256:
+                    raise ValueError(
+                        f"Patch SHA256 mismatch for {patch_ref.file} in {rel}: "
+                        f"expected {patch_ref.sha256}, got {actual_sha}"
+                    )
         print(f"OK  {rel}  [{recipe.product_type} {recipe.series} -> {recipe.full_image_repo()}]")
-    print(f"Validated {len(recipes)} recipe(s) successfully (all schema & G5 compliance gates passed).")
+    print(f"Validated {len(recipes)} recipe(s) successfully (all schema, patch SHA256 & G5 compliance gates passed).")
     return 0
 
 

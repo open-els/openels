@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "product_type": "runtime-php",
+  "series": "8.0",
+  "recipe": "recipes/runtime-php/8.0.yaml",
+  "repository": "ghcr.io/open-els/els-for-php",
+  "architectures": [
+    "linux/amd64",
+    "linux/arm64"
+  ],
+  "variants": [
+    {
+      "variant": "cli",
+      "immutable_tag": "8.0.30-sec20261204-cli-r1",
+      "floating_tag": "8.0-cli",
+      "dockerfile": "images/runtime-php/8.0/cli/Dockerfile"
+    },
+    {
+      "variant": "fpm",
+      "immutable_tag": "8.0.30-sec20261204-fpm-r1",
+      "floating_tag": "8.0-fpm",
+      "dockerfile": "images/runtime-php/8.0/fpm/Dockerfile"
+    },
+    {
+      "variant": "apache",
+      "immutable_tag": "8.0.30-sec20261204-apache-r1",
+      "floating_tag": "8.0-apache",
+      "dockerfile": "images/runtime-php/8.0/apache/Dockerfile"
+    }
+  ],
+  "base_image": {
+    "repository": "docker.io/library/debian",
+    "tag": "bookworm-slim",
+    "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "apt_snapshot": "20261214T120000Z"
+  },
+  "upstream": {
+    "provider": "remicollet/php-src-security",
+    "maintenance_note": "Independent community build from Remi Collet security backports with minimal Debian Salsa OpenSSL 3.0 compatibility patches; not affiliated with or endorsed by The PHP Group.",
+    "repository": "https://github.com/remicollet/php-src-security",
+    "branch": "PHP-8.0-security-backports",
+    "commit": "ea2ef42c971f0850e5387361772e170369782821",
+    "commit_date": "2026-12-04T15:01:23Z",
+    "upstream_base_version": "8.0.30",
+    "patch_level": "sec20261204",
+    "backported_ghsa_count": 67,
+    "backported_cve_count": 77,
+    "openssl3_native": false
+  },
+  "licensing": {
+    "primary_license": "PHP-3.01",
+    "helper_scripts_upstream": "https://github.com/docker-library/php",
+    "helper_scripts_commit": "6c58a766fb7ecb61a99803a05f2a41998cef2c29",
+    "helper_scripts_license": "MIT",
+    "php_group_written_permission_ref": null,
+    "written_offer_years": 3
+  },
+  "disclaimer": "Independent community build named 'OpenELS for PHP' per PHP License 3.01 Clause 4 ('Foo for PHP'); not affiliated with or endorsed by The PHP Group."
+}

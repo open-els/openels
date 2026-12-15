@@ -1,0 +1,64 @@
+{
+  "schema_version": "1.0",
+  "verified_date": "2026-12-15",
+  "php_7_4": {
+    "source_repo": "https://github.com/remicollet/php-src-security",
+    "source_branch": "PHP-7.4-security-backports",
+    "source_commit": "c9410b00d4a8b210da9bffe2676aef7e34349057",
+    "patches": [
+      {
+        "order": 1,
+        "file": "7.4/0047-Add-minimal-OpenSSL-3.0-patch.patch",
+        "upstream_repo": "https://salsa.debian.org/php-team/php",
+        "upstream_ref": "747028eef89de5d60946a1d2b9f8eef50cae4e79",
+        "upstream_path": "debian/patches/0047-Add-minimal-OpenSSL-3.0-patch.patch",
+        "author": "Ondřej Surý <ondrej@sury.org>",
+        "license": "PHP-3.01",
+        "sha256": "f151af40d3a8353828a821347b663cb10e2e7b7b9cb23e0205d3da50815b5d4f"
+      },
+      {
+        "order": 2,
+        "file": "7.4/0050-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch",
+        "upstream_repo": "https://salsa.debian.org/php-team/php",
+        "upstream_ref": "747028eef89de5d60946a1d2b9f8eef50cae4e79",
+        "upstream_path": "debian/patches/0050-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch",
+        "author": "Jakub Zelenka <bukka@php.net>",
+        "license": "PHP-3.01",
+        "sha256": "959b2568ece72fed114d641292e6d6771dcfe5729ff007adb538b657c72b79d1"
+      }
+    ]
+  },
+  "php_8_0": {
+    "source_repo": "https://github.com/remicollet/php-src-security",
+    "source_branch": "PHP-8.0-security-backports",
+    "source_commit": "ea2ef42c971f0850e5387361772e170369782821",
+    "patches": [
+      {
+        "order": 1,
+        "file": "8.0/0041-Add-minimal-OpenSSL-3.0-patch.patch",
+        "upstream_repo": "https://salsa.debian.org/php-team/php",
+        "upstream_ref": "c5cd28003b8a1fa865f64b3ca5a311b8c26f6ed2",
+        "upstream_path": "debian/patches/0041-Add-minimal-OpenSSL-3.0-patch.patch",
+        "author": "Ondřej Surý <ondrej@sury.org>",
+        "license": "PHP-3.01",
+        "sha256": "ef1499da7f055aeb2fe64d1b5fe753978223e1ed697081483ff9ead42df8f83d"
+      },
+      {
+        "order": 2,
+        "file": "8.0/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch",
+        "upstream_repo": "https://salsa.debian.org/php-team/php",
+        "upstream_ref": "c5cd28003b8a1fa865f64b3ca5a311b8c26f6ed2",
+        "upstream_path": "debian/patches/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch",
+        "author": "Jakub Zelenka <bukka@php.net>",
+        "license": "PHP-3.01",
+        "sha256": "3383d1881379827e02b42842367666725f4f54f4364d937c6acb0ee67bce84a2"
+      }
+    ]
+  },
+  "php_8_1": {
+    "source_repo": "https://github.com/remicollet/php-src-security",
+    "source_branch": "PHP-8.1-security-backports",
+    "source_commit": "8acdc6cbe21d989693173fd31f214a46e8d053c5",
+    "patches": []
+  }
+}
