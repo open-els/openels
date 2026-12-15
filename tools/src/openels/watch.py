@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
@@ -118,6 +119,33 @@ def _github_headers() -> dict[str, str]:
     return headers
 
 
+def _get_with_retry(
+    client: httpx.Client,
+    url: str,
+    *,
+    retries: int = 3,
+    allow_404: bool = False,
+) -> httpx.Response:
+    last_exc: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = client.get(url)
+            if resp.status_code >= 500 and attempt < retries:
+                time.sleep(2 * attempt)
+                continue
+            if not allow_404:
+                resp.raise_for_status()
+            return resp
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            last_exc = exc
+            if attempt < retries:
+                time.sleep(2 * attempt)
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
+
+
 def watch_mysql_recipe(
     client: httpx.Client,
     recipe_rel_path: str,
@@ -131,8 +159,7 @@ def watch_mysql_recipe(
         f"&distro_series=https://api.launchpad.net/1.0/ubuntu/{up.series}"
         f"&pocket={up.pocket}&ws.size=1"
     )
-    resp = client.get(lp_url)
-    resp.raise_for_status()
+    resp = _get_with_retry(client, lp_url)
     entries = resp.json().get("entries", [])
     if not entries:
         raise RuntimeError(f"No published Ubuntu sources for {up.source_name} in {up.series}/{up.pocket}")
@@ -148,8 +175,7 @@ def watch_mysql_recipe(
             f"Policy violation (G5): {up.source_name} moved to component {component!r}; only 'main' allowed"
         )
 
-    src_files_resp = client.get(f"{entry['self_link']}?ws.op=sourceFileUrls")
-    src_files_resp.raise_for_status()
+    src_files_resp = _get_with_retry(client, f"{entry['self_link']}?ws.op=sourceFileUrls")
     source_files = [
         SourceFileRef(filename=u.rsplit("/", 1)[-1], url=u) for u in src_files_resp.json()
     ]
@@ -159,8 +185,7 @@ def watch_mysql_recipe(
         f"https://changelogs.ubuntu.com/changelogs/pool/{component}/{prefix}/"
         f"{up.source_name}/{up.source_name}_{latest_version}/changelog"
     )
-    cl_resp = client.get(changelog_url)
-    cl_resp.raise_for_status()
+    cl_resp = _get_with_retry(client, changelog_url)
     cl_text = cl_resp.text
 
     # Isolate post-EOL security backport stanzas (after Oracle 8.0.46 final release baseline .2)
@@ -170,7 +195,7 @@ def watch_mysql_recipe(
 
     cross_check: dict[str, str] = {}
     for cve in cves[:cross_check_limit]:
-        r = client.get(f"https://ubuntu.com/security/cves/{cve}.json")
+        r = _get_with_retry(client, f"https://ubuntu.com/security/cves/{cve}.json", allow_404=True)
         if r.status_code == 200:
             cj = r.json()
             notices = [n.get("id") for n in cj.get("notices", []) if n.get("id")]
@@ -206,8 +231,7 @@ def watch_runtime_php_recipe(
     up = recipe.upstream
     repo_slug = up.repository.removeprefix("https://github.com/").rstrip("/")
 
-    c_resp = client.get(f"https://api.github.com/repos/{repo_slug}/commits/{up.branch}")
-    c_resp.raise_for_status()
+    c_resp = _get_with_retry(client, f"https://api.github.com/repos/{repo_slug}/commits/{up.branch}")
     c_data = c_resp.json()
     head_sha = str(c_data["sha"])
     if not COMMIT_RE.match(head_sha):
@@ -218,16 +242,14 @@ def watch_runtime_php_recipe(
     patch_level = f"sec{date_digits}" if len(date_digits) == 8 else up.patch_level
 
     # Anti-force-push ancestry verification against current pinned commit
-    cmp_resp = client.get(
-        f"https://api.github.com/repos/{repo_slug}/compare/{up.commit}...{head_sha}"
+    cmp_resp = _get_with_retry(
+        client, f"https://api.github.com/repos/{repo_slug}/compare/{up.commit}...{head_sha}"
     )
-    cmp_resp.raise_for_status()
     cmp_status = str(cmp_resp.json().get("status", "unknown"))
     history_rewritten = cmp_status not in ("identical", "ahead")
 
     # Fetch NEWS at immutable commit SHA (never mutable branch ref)
-    news_resp = client.get(f"https://raw.githubusercontent.com/{repo_slug}/{head_sha}/NEWS")
-    news_resp.raise_for_status()
+    news_resp = _get_with_retry(client, f"https://raw.githubusercontent.com/{repo_slug}/{head_sha}/NEWS")
     news_head = news_resp.text[:25000]
     backports = BACKPORT_RE.findall(news_head)
     ghsas = sorted(set(GHSA_RE.findall(news_head)))
@@ -235,8 +257,10 @@ def watch_runtime_php_recipe(
 
     ghsa_check: dict[str, str] = {}
     for ghsa in ghsas[:cross_check_limit]:
-        adv_resp = client.get(
-            f"https://api.github.com/repos/php/php-src/security-advisories/{ghsa}"
+        adv_resp = _get_with_retry(
+            client,
+            f"https://api.github.com/repos/php/php-src/security-advisories/{ghsa}",
+            allow_404=True,
         )
         if adv_resp.status_code == 200:
             adv = adv_resp.json()
@@ -273,7 +297,7 @@ def run_watch(
     mysql_results: list[MysqlWatchResult] = []
     php_results: list[RuntimePhpWatchResult] = []
 
-    with httpx.Client(timeout=25.0, follow_redirects=True, headers=_github_headers()) as client:
+    with httpx.Client(timeout=45.0, follow_redirects=True, headers=_github_headers()) as client:
         for recipe_path, recipe in load_all_recipes(repo_root):
             rel = recipe_path.relative_to(repo_root).as_posix()
             if isinstance(recipe, MysqlRecipe) and target in ("all", "mysql"):

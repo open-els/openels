@@ -247,6 +247,7 @@ jobs:
 
       - name: Generate compliance artifacts (merged SPDX, OpenVEX, GPL manifest, Trivy JSON) & run QA on exact @sha256 candidate
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MYSQL_REPO: ${{ needs.plan.outputs.mysql_repo }}
           MYSQL_DIGEST: ${{ steps.assemble.outputs.mysql_digest }}
           RUNTIME_REPO: ${{ needs.plan.outputs.runtime_repo }}

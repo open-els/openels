@@ -30,6 +30,8 @@ jobs:
 
       - name: Run read-only structured upstream watcher
         id: watch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           uv sync --project tools --frozen
           uv run --project tools openels watch --repo-root . --output watch-report.json
