@@ -35,6 +35,7 @@ jobs:
       runtime_cli_floating: ${{ steps.plan.outputs.runtime_cli_floating }}
       runtime_fpm_immutable: ${{ steps.plan.outputs.runtime_fpm_immutable }}
       runtime_fpm_floating: ${{ steps.plan.outputs.runtime_fpm_floating }}
+      build_matrix: ${{ steps.plan.outputs.build_matrix }}
       source_date_epoch: ${{ steps.plan.outputs.source_date_epoch }}
     steps:
       - name: Checkout repository
@@ -57,17 +58,53 @@ jobs:
           INPUT_STACK: ${{ inputs.stack }}
         run: |
           uv run --project tools python - <<'PY'
-          import os
+          import json, os
           from pathlib import Path
           from openels.models import load_recipe
 
           m = load_recipe(Path("recipes/mysql/8.0.yaml"))
           r = load_recipe(Path("recipes/runtime-php/8.1.yaml"))
           stack = os.environ["INPUT_STACK"]
+          mysql_enabled = stack in ("all", "mysql-8.0")
+          runtime_enabled = stack in ("all", "runtime-8.1")
+
+          arch_runners = [
+              ("amd64", "linux/amd64", "ubuntu-24.04"),
+              ("arm64", "linux/arm64", "ubuntu-24.04-arm"),
+          ]
+          include = []
+          if mysql_enabled:
+              for arch, platform, runner in arch_runners:
+                  include.append(
+                      {
+                          "target": "mysql-8.0",
+                          "repo": m.full_image_repo(),
+                          "arch": arch,
+                          "platform": platform,
+                          "runner": runner,
+                          "context": "images/mysql/8.0",
+                          "dockerfile": "images/mysql/8.0/Dockerfile",
+                      }
+                  )
+          if runtime_enabled:
+              for variant in ("cli", "fpm"):
+                  for arch, platform, runner in arch_runners:
+                      include.append(
+                          {
+                              "target": f"runtime-8.1-{variant}",
+                              "repo": r.full_image_repo(),
+                              "arch": arch,
+                              "platform": platform,
+                              "runner": runner,
+                              "context": "images/runtime-php",
+                              "dockerfile": f"images/runtime-php/8.1/{variant}/Dockerfile",
+                          }
+                      )
+
           out = Path(os.environ["GITHUB_OUTPUT"])
           lines = [
-              f"mysql_enabled={'true' if stack in ('all', 'mysql-8.0') else 'false'}",
-              f"runtime_enabled={'true' if stack in ('all', 'runtime-8.1') else 'false'}",
+              f"mysql_enabled={'true' if mysql_enabled else 'false'}",
+              f"runtime_enabled={'true' if runtime_enabled else 'false'}",
               f"mysql_repo={m.full_image_repo()}",
               f"mysql_immutable={m.tags.immutable}",
               f"mysql_floating={' '.join(m.tags.floating)}",
@@ -76,6 +113,7 @@ jobs:
               f"runtime_cli_floating={r.floating_tag('cli')}",
               f"runtime_fpm_immutable={r.immutable_tag('fpm')}",
               f"runtime_fpm_floating={r.floating_tag('fpm')}",
+              f"build_matrix={json.dumps({'include': include}, separators=(',', ':'))}",
           ]
           with out.open("a", encoding="utf-8") as fh:
               fh.write("\n".join(lines) + "\n")
@@ -87,53 +125,7 @@ jobs:
     needs: plan
     strategy:
       fail-fast: true
-      matrix:
-        include:
-          - target: mysql-8.0
-            enabled_key: mysql
-            arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-            context: images/mysql/8.0
-            dockerfile: images/mysql/8.0/Dockerfile
-          - target: mysql-8.0
-            enabled_key: mysql
-            arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            context: images/mysql/8.0
-            dockerfile: images/mysql/8.0/Dockerfile
-          - target: runtime-8.1-cli
-            enabled_key: runtime
-            arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-            context: images/runtime-php
-            dockerfile: images/runtime-php/8.1/cli/Dockerfile
-          - target: runtime-8.1-cli
-            enabled_key: runtime
-            arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            context: images/runtime-php
-            dockerfile: images/runtime-php/8.1/cli/Dockerfile
-          - target: runtime-8.1-fpm
-            enabled_key: runtime
-            arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-            context: images/runtime-php
-            dockerfile: images/runtime-php/8.1/fpm/Dockerfile
-          - target: runtime-8.1-fpm
-            enabled_key: runtime
-            arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            context: images/runtime-php
-            dockerfile: images/runtime-php/8.1/fpm/Dockerfile
-    if: >-
-      (matrix.enabled_key == 'mysql' && needs.plan.outputs.mysql_enabled == 'true') ||
-      (matrix.enabled_key == 'runtime' && needs.plan.outputs.runtime_enabled == 'true')
+      matrix: ${{ fromJson(needs.plan.outputs.build_matrix) }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -163,7 +155,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           build-args: |
             SOURCE_DATE_EPOCH=${{ needs.plan.outputs.source_date_epoch }}
-          outputs: type=image,name=${{ matrix.enabled_key == 'mysql' && needs.plan.outputs.mysql_repo || needs.plan.outputs.runtime_repo }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ matrix.repo }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=rel-${{ matrix.target }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=rel-${{ matrix.target }}-${{ matrix.arch }}
 
