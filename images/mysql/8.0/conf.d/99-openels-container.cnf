@@ -1,0 +1,13 @@
+[mysqld]
+# Container defaults aligned with docker-library/mysql:8.0
+pid-file        = /var/run/mysqld/mysqld.pid
+socket          = /var/run/mysqld/mysqld.sock
+datadir         = /var/lib/mysql
+secure-file-priv = /var/lib/mysql-files
+bind-address    = *
+mysqlx-bind-address = *
+host_cache_size = 0
+skip-name-resolve
+
+[client]
+socket          = /var/run/mysqld/mysqld.sock

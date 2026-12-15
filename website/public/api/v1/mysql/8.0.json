@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "product_type": "mysql",
+  "series": "8.0",
+  "recipe": "recipes/mysql/8.0.yaml",
+  "repository": "ghcr.io/open-els/mysql-compat",
+  "architectures": [
+    "linux/amd64",
+    "linux/arm64"
+  ],
+  "tags": {
+    "immutable": "8.0.46-ubuntu24.04.6-r1",
+    "floating": [
+      "8.0",
+      "8.0-ubuntu24.04"
+    ]
+  },
+  "base_image": {
+    "repository": "docker.io/library/ubuntu",
+    "tag": "24.04",
+    "digest": "sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
+    "apt_snapshot": "20261214T120000Z"
+  },
+  "upstream": {
+    "provider": "Canonical Ubuntu 24.04 LTS (noble/main)",
+    "maintenance_note": "Canonical security maintenance (Standard Support through 2029-06); not Oracle official support.",
+    "support_until": "2029-06",
+    "source_name": "mysql-8.0",
+    "series": "noble",
+    "pocket": "Security",
+    "component": "main",
+    "package_version": "8.0.46-0ubuntu0.24.04.6",
+    "upstream_base_version": "8.0.46",
+    "date_published": "2026-12-07T13:24:03.957336+00:00",
+    "changelog_url": "https://changelogs.ubuntu.com/changelogs/pool/main/m/mysql-8.0/mysql-8.0_8.0.46-0ubuntu0.24.04.6/changelog",
+    "security_patches": [
+      "CVE-2026-46862.patch",
+      "CVE-2026-46863.patch",
+      "2026-07-security.patch",
+      "2026-10-security.patch",
+      "2026-11-security.patch"
+    ],
+    "post_eol_cve_count": 101
+  },
+  "licensing": {
+    "primary_license": "GPL-2.0-only",
+    "entrypoint_upstream": "https://github.com/docker-library/mysql",
+    "entrypoint_commit": "4fc9c40422deb8748321f1a84ed1482881e681f6",
+    "written_offer_years": 3
+  },
+  "disclaimer": "Independent community build; not affiliated with or endorsed by Oracle or Canonical."
+}

@@ -1,0 +1,530 @@
+name: Release (Atomic Dual-Arch Build, QA, Sign & Publish)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: "Stack to release"
+        required: true
+        type: choice
+        options:
+          - all
+          - mysql-8.0
+          - runtime-8.1
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Validate Recipes & Compute Release Matrix
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      mysql_enabled: ${{ steps.plan.outputs.mysql_enabled }}
+      runtime_enabled: ${{ steps.plan.outputs.runtime_enabled }}
+      mysql_repo: ${{ steps.plan.outputs.mysql_repo }}
+      mysql_immutable: ${{ steps.plan.outputs.mysql_immutable }}
+      mysql_floating: ${{ steps.plan.outputs.mysql_floating }}
+      runtime_repo: ${{ steps.plan.outputs.runtime_repo }}
+      runtime_cli_immutable: ${{ steps.plan.outputs.runtime_cli_immutable }}
+      runtime_cli_floating: ${{ steps.plan.outputs.runtime_cli_floating }}
+      runtime_fpm_immutable: ${{ steps.plan.outputs.runtime_fpm_immutable }}
+      runtime_fpm_floating: ${{ steps.plan.outputs.runtime_fpm_floating }}
+      source_date_epoch: ${{ steps.plan.outputs.source_date_epoch }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Validate & check render drift
+        run: |
+          uv sync --project tools --frozen
+          uv run --project tools openels validate --repo-root .
+          uv run --project tools openels render --repo-root . --check
+
+      - name: Export validated release coordinates
+        id: plan
+        env:
+          INPUT_STACK: ${{ inputs.stack }}
+        run: |
+          uv run --project tools python - <<'PY'
+          import os
+          from pathlib import Path
+          from openels.models import load_recipe
+
+          m = load_recipe(Path("recipes/mysql/8.0.yaml"))
+          r = load_recipe(Path("recipes/runtime-php/8.1.yaml"))
+          stack = os.environ["INPUT_STACK"]
+          out = Path(os.environ["GITHUB_OUTPUT"])
+          lines = [
+              f"mysql_enabled={'true' if stack in ('all', 'mysql-8.0') else 'false'}",
+              f"runtime_enabled={'true' if stack in ('all', 'runtime-8.1') else 'false'}",
+              f"mysql_repo={m.full_image_repo()}",
+              f"mysql_immutable={m.tags.immutable}",
+              f"mysql_floating={' '.join(m.tags.floating)}",
+              f"runtime_repo={r.full_image_repo()}",
+              f"runtime_cli_immutable={r.immutable_tag('cli')}",
+              f"runtime_cli_floating={r.floating_tag('cli')}",
+              f"runtime_fpm_immutable={r.immutable_tag('fpm')}",
+              f"runtime_fpm_floating={r.floating_tag('fpm')}",
+          ]
+          with out.open("a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY
+          echo "source_date_epoch=$(git log -1 --pretty=%ct)" >> "${GITHUB_OUTPUT}"
+
+  build-per-arch:
+    name: Build Candidate (${{ matrix.target }} / ${{ matrix.arch }})
+    needs: plan
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: mysql-8.0
+            enabled_key: mysql
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+            context: images/mysql/8.0
+            dockerfile: images/mysql/8.0/Dockerfile
+          - target: mysql-8.0
+            enabled_key: mysql
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: images/mysql/8.0
+            dockerfile: images/mysql/8.0/Dockerfile
+          - target: runtime-8.1-cli
+            enabled_key: runtime
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+            context: images/runtime-php
+            dockerfile: images/runtime-php/8.1/cli/Dockerfile
+          - target: runtime-8.1-cli
+            enabled_key: runtime
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: images/runtime-php
+            dockerfile: images/runtime-php/8.1/cli/Dockerfile
+          - target: runtime-8.1-fpm
+            enabled_key: runtime
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+            context: images/runtime-php
+            dockerfile: images/runtime-php/8.1/fpm/Dockerfile
+          - target: runtime-8.1-fpm
+            enabled_key: runtime
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: images/runtime-php
+            dockerfile: images/runtime-php/8.1/fpm/Dockerfile
+    if: >-
+      (matrix.enabled_key == 'mysql' && needs.plan.outputs.mysql_enabled == 'true') ||
+      (matrix.enabled_key == 'runtime' && needs.plan.outputs.runtime_enabled == 'true')
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push per-arch candidate by digest (untagged)
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ needs.plan.outputs.source_date_epoch }}
+          outputs: type=image,name=${{ matrix.enabled_key == 'mysql' && needs.plan.outputs.mysql_repo || needs.plan.outputs.runtime_repo }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=rel-${{ matrix.target }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=rel-${{ matrix.target }}-${{ matrix.arch }}
+
+      - name: Upload per-arch digest artifact
+        run: |
+          mkdir -p digests
+          echo -n "${{ steps.build.outputs.digest }}" > "digests/${{ matrix.target }}_${{ matrix.arch }}.digest"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: digest-${{ matrix.target }}-${{ matrix.arch }}
+          path: digests/${{ matrix.target }}_${{ matrix.arch }}.digest
+          retention-days: 1
+
+  assemble-and-verify-candidate:
+    name: Assemble Multi-Arch Candidate & Re-Run G1-G5 QA by @sha256
+    needs: [plan, build-per-arch]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      mysql_digest: ${{ steps.assemble.outputs.mysql_digest }}
+      runtime_cli_digest: ${{ steps.assemble.outputs.runtime_cli_digest }}
+      runtime_fpm_digest: ${{ steps.assemble.outputs.runtime_fpm_digest }}
+    env:
+      TRIVY_VERSION: "0.77.0"
+      SYFT_VERSION: "1.57.2"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download all per-arch digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Assemble candidate multi-arch OCI index manifests
+        id: assemble
+        run: |
+          set -eux
+          CAND="candidate-${GITHUB_RUN_ID}"
+          if [ "${{ needs.plan.outputs.mysql_enabled }}" = "true" ]; then
+            REPO="${{ needs.plan.outputs.mysql_repo }}"
+            D_AMD="$(cat digests/mysql-8.0_amd64.digest)"
+            D_ARM="$(cat digests/mysql-8.0_arm64.digest)"
+            docker buildx imagetools create -t "${REPO}:${CAND}-mysql80" "${REPO}@${D_AMD}" "${REPO}@${D_ARM}"
+            IDX="$(docker buildx imagetools inspect "${REPO}:${CAND}-mysql80" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            echo "mysql_digest=${IDX}" >> "${GITHUB_OUTPUT}"
+          fi
+          if [ "${{ needs.plan.outputs.runtime_enabled }}" = "true" ]; then
+            REPO="${{ needs.plan.outputs.runtime_repo }}"
+            for V in cli fpm; do
+              D_AMD="$(cat digests/runtime-8.1-${V}_amd64.digest)"
+              D_ARM="$(cat digests/runtime-8.1-${V}_arm64.digest)"
+              docker buildx imagetools create -t "${REPO}:${CAND}-r81-${V}" "${REPO}@${D_AMD}" "${REPO}@${D_ARM}"
+              IDX="$(docker buildx imagetools inspect "${REPO}:${CAND}-r81-${V}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+              echo "runtime_${V}_digest=${IDX}" >> "${GITHUB_OUTPUT}"
+            done
+          fi
+
+      - name: Install uv, Trivy, and Syft
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Sync toolchain & install pinned scanners
+        run: |
+          set -eux
+          uv sync --project tools --frozen
+          mkdir -p "${HOME}/.local/bin"
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            | tar -xz -C "${HOME}/.local/bin" trivy
+          curl -fsSL "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "${HOME}/.local/bin" syft
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+      - name: Generate compliance artifacts (merged SPDX, OpenVEX, GPL manifest, Trivy JSON) & run QA on exact @sha256 candidate
+        env:
+          MYSQL_REPO: ${{ needs.plan.outputs.mysql_repo }}
+          MYSQL_DIGEST: ${{ steps.assemble.outputs.mysql_digest }}
+          RUNTIME_REPO: ${{ needs.plan.outputs.runtime_repo }}
+          RUNTIME_CLI_DIGEST: ${{ steps.assemble.outputs.runtime_cli_digest }}
+          RUNTIME_FPM_DIGEST: ${{ steps.assemble.outputs.runtime_fpm_digest }}
+        run: |
+          set -eux
+          mkdir -p release-artifacts
+          uv run --project tools openels watch --repo-root . --output release-artifacts/watch-snapshot.json
+
+          if [ -n "${MYSQL_DIGEST}" ]; then
+            REF="${MYSQL_REPO}@${MYSQL_DIGEST}"
+            LOCAL_MYSQL="openels-candidate/mysql-compat:8.0"
+            docker pull "${REF}"
+            docker tag "${REF}" "${LOCAL_MYSQL}"
+            OPENELS_MYSQL80_IMAGE="${LOCAL_MYSQL}" uv run --project tools pytest -v -m container tests/test_mysql80_container.py
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --format json -o release-artifacts/mysql-8.0.trivy.json "${LOCAL_MYSQL}"
+            syft "docker:${LOCAL_MYSQL}" -o "spdx-json=release-artifacts/mysql-8.0.syft.spdx.json"
+            uv run --project tools openels sbom-vex \
+              --recipe recipes/mysql/8.0.yaml \
+              --image-ref "${MYSQL_REPO}:${{ needs.plan.outputs.mysql_immutable }}" \
+              --image-digest "${MYSQL_DIGEST}" \
+              --syft-spdx release-artifacts/mysql-8.0.syft.spdx.json \
+              --watch-report release-artifacts/watch-snapshot.json \
+              --out-spdx release-artifacts/mysql-8.0.spdx.json \
+              --out-vex release-artifacts/mysql-8.0.openvex.json
+            uv run --project tools openels gpl-manifest \
+              --repo-root . \
+              --recipe recipes/mysql/8.0.yaml \
+              --image-ref "${MYSQL_REPO}:${{ needs.plan.outputs.mysql_immutable }}" \
+              --image-digest "${MYSQL_DIGEST}" \
+              --image-local-tag "${LOCAL_MYSQL}" \
+              --out release-artifacts/mysql-8.0.gpl-source-manifest.json
+          fi
+
+          if [ -n "${RUNTIME_CLI_DIGEST}" ] && [ -n "${RUNTIME_FPM_DIGEST}" ]; then
+            CLI_REF="${RUNTIME_REPO}@${RUNTIME_CLI_DIGEST}"
+            FPM_REF="${RUNTIME_REPO}@${RUNTIME_FPM_DIGEST}"
+            LOCAL_CLI="openels-candidate/els-for-php:8.1-cli"
+            LOCAL_FPM="openels-candidate/els-for-php:8.1-fpm"
+            docker pull "${CLI_REF}"
+            docker pull "${FPM_REF}"
+            docker tag "${CLI_REF}" "${LOCAL_CLI}"
+            docker tag "${FPM_REF}" "${LOCAL_FPM}"
+            OPENELS_PHP81_CLI_IMAGE="${LOCAL_CLI}" \
+            OPENELS_PHP81_FPM_IMAGE="${LOCAL_FPM}" \
+            OPENELS_MYSQL80_IMAGE="${MYSQL_DIGEST:+openels-candidate/mysql-compat:8.0}" \
+              uv run --project tools pytest -v -m container tests/test_runtime_php81_container.py
+
+            for V in cli fpm; do
+              if [ "$V" = "cli" ]; then
+                DIG="${RUNTIME_CLI_DIGEST}"
+                IMM="${{ needs.plan.outputs.runtime_cli_immutable }}"
+                LTAG="${LOCAL_CLI}"
+              else
+                DIG="${RUNTIME_FPM_DIGEST}"
+                IMM="${{ needs.plan.outputs.runtime_fpm_immutable }}"
+                LTAG="${LOCAL_FPM}"
+              fi
+              trivy image --ignore-unfixed --severity CRITICAL,HIGH --format json -o "release-artifacts/runtime-8.1-${V}.trivy.json" "${LTAG}"
+              syft "docker:${LTAG}" -o "spdx-json=release-artifacts/runtime-8.1-${V}.syft.spdx.json"
+              uv run --project tools openels sbom-vex \
+                --recipe recipes/runtime-php/8.1.yaml \
+                --image-ref "${RUNTIME_REPO}:${IMM}" \
+                --image-digest "${DIG}" \
+                --variant "${V}" \
+                --syft-spdx "release-artifacts/runtime-8.1-${V}.syft.spdx.json" \
+                --watch-report release-artifacts/watch-snapshot.json \
+                --out-spdx "release-artifacts/runtime-8.1-${V}.spdx.json" \
+                --out-vex "release-artifacts/runtime-8.1-${V}.openvex.json"
+              uv run --project tools openels gpl-manifest \
+                --repo-root . \
+                --recipe recipes/runtime-php/8.1.yaml \
+                --image-ref "${RUNTIME_REPO}:${IMM}" \
+                --image-digest "${DIG}" \
+                --image-local-tag "${LTAG}" \
+                --out "release-artifacts/runtime-8.1-${V}.gpl-source-manifest.json"
+            done
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-compliance-artifacts
+          path: release-artifacts/
+          retention-days: 7
+
+  publish:
+    name: Manual Approval, Sign, Attest, Archive GPL Sources & Promote Tags
+    needs: [plan, assemble-and-verify-candidate]
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download verified compliance artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-compliance-artifacts
+          path: release-artifacts
+
+      - name: Set up Docker Buildx & GHCR Login
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Cosign (keyless OIDC)
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Enforce immutable tag no-overwrite gate
+        run: |
+          set -eux
+          if [ "${{ needs.plan.outputs.mysql_enabled }}" = "true" ]; then
+            if docker buildx imagetools inspect "${{ needs.plan.outputs.mysql_repo }}:${{ needs.plan.outputs.mysql_immutable }}" >/dev/null 2>&1; then
+              echo "ERROR: Immutable tag ${{ needs.plan.outputs.mysql_immutable }} already exists! Bump revision." >&2
+              exit 1
+            fi
+          fi
+          if [ "${{ needs.plan.outputs.runtime_enabled }}" = "true" ]; then
+            for TAG in "${{ needs.plan.outputs.runtime_cli_immutable }}" "${{ needs.plan.outputs.runtime_fpm_immutable }}"; do
+              if docker buildx imagetools inspect "${{ needs.plan.outputs.runtime_repo }}:${TAG}" >/dev/null 2>&1; then
+                echo "ERROR: Immutable tag ${TAG} already exists! Bump revision." >&2
+                exit 1
+              fi
+            done
+          fi
+
+      - name: Download & verify MySQL GPLv2 corresponding source archives
+        if: needs.plan.outputs.mysql_enabled == 'true'
+        run: |
+          uv sync --project tools --frozen
+          uv run --project tools openels verify-source \
+            --recipe recipes/mysql/8.0.yaml \
+            --out-dir release-artifacts/mysql-8.0-gpl-sources \
+            --download
+
+      - name: Sign & self-verify digests with Cosign Keyless OIDC
+        env:
+          COSIGN_YES: "true"
+          OIDC_ISSUER: "https://token.actions.githubusercontent.com"
+          ID_REGEX: "^https://github\\.com/${{ github.repository }}/\\.github/workflows/release\\.yml@refs/heads/main$"
+        run: |
+          set -eux
+          sign_and_verify() {
+            local ref="$1"
+            cosign sign --yes "${ref}"
+            cosign verify \
+              --certificate-oidc-issuer "${OIDC_ISSUER}" \
+              --certificate-identity-regexp "${ID_REGEX}" \
+              "${ref}"
+          }
+          if [ "${{ needs.plan.outputs.mysql_enabled }}" = "true" ]; then
+            sign_and_verify "${{ needs.plan.outputs.mysql_repo }}@${{ needs.assemble-and-verify-candidate.outputs.mysql_digest }}"
+          fi
+          if [ "${{ needs.plan.outputs.runtime_enabled }}" = "true" ]; then
+            sign_and_verify "${{ needs.plan.outputs.runtime_repo }}@${{ needs.assemble-and-verify-candidate.outputs.runtime_cli_digest }}"
+            sign_and_verify "${{ needs.plan.outputs.runtime_repo }}@${{ needs.assemble-and-verify-candidate.outputs.runtime_fpm_digest }}"
+          fi
+
+      - name: Attest SLSA Build Provenance (MySQL 8.0)
+        if: needs.plan.outputs.mysql_enabled == 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ needs.plan.outputs.mysql_repo }}
+          subject-digest: ${{ needs.assemble-and-verify-candidate.outputs.mysql_digest }}
+          push-to-registry: true
+
+      - name: Attest Merged SPDX SBOM (MySQL 8.0)
+        if: needs.plan.outputs.mysql_enabled == 'true'
+        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2
+        with:
+          subject-name: ${{ needs.plan.outputs.mysql_repo }}
+          subject-digest: ${{ needs.assemble-and-verify-candidate.outputs.mysql_digest }}
+          sbom-path: release-artifacts/mysql-8.0.spdx.json
+          push-to-registry: true
+
+      - name: Attest SLSA Build Provenance (OpenELS for PHP 8.1 CLI)
+        if: needs.plan.outputs.runtime_enabled == 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ needs.plan.outputs.runtime_repo }}
+          subject-digest: ${{ needs.assemble-and-verify-candidate.outputs.runtime_cli_digest }}
+          push-to-registry: true
+
+      - name: Attest Merged SPDX SBOM (OpenELS for PHP 8.1 CLI)
+        if: needs.plan.outputs.runtime_enabled == 'true'
+        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2
+        with:
+          subject-name: ${{ needs.plan.outputs.runtime_repo }}
+          subject-digest: ${{ needs.assemble-and-verify-candidate.outputs.runtime_cli_digest }}
+          sbom-path: release-artifacts/runtime-8.1-cli.spdx.json
+          push-to-registry: true
+
+      - name: Attest SLSA Build Provenance (OpenELS for PHP 8.1 FPM)
+        if: needs.plan.outputs.runtime_enabled == 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ needs.plan.outputs.runtime_repo }}
+          subject-digest: ${{ needs.assemble-and-verify-candidate.outputs.runtime_fpm_digest }}
+          push-to-registry: true
+
+      - name: Attest Merged SPDX SBOM (OpenELS for PHP 8.1 FPM)
+        if: needs.plan.outputs.runtime_enabled == 'true'
+        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2
+        with:
+          subject-name: ${{ needs.plan.outputs.runtime_repo }}
+          subject-digest: ${{ needs.assemble-and-verify-candidate.outputs.runtime_fpm_digest }}
+          sbom-path: release-artifacts/runtime-8.1-fpm.spdx.json
+          push-to-registry: true
+
+      - name: Atomic Release (Draft GitHub Release -> Immutable Tag -> Publish Release -> Floating Tags)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eux
+          if [ "${{ needs.plan.outputs.mysql_enabled }}" = "true" ]; then
+            REPO="${{ needs.plan.outputs.mysql_repo }}"
+            DIG="${{ needs.assemble-and-verify-candidate.outputs.mysql_digest }}"
+            IMM="${{ needs.plan.outputs.mysql_immutable }}"
+            REL_TAG="mysql-${IMM}"
+            gh release create "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft \
+              --title "OpenELS MySQL 8.0 Compat ${IMM}" \
+              --notes "Verified multi-arch release (${REPO}@${DIG}). Includes GPLv2 corresponding source archives, full-image GPL/LGPL source manifest, merged SPDX SBOM, OpenVEX v0.2.0, and Trivy scan." \
+              release-artifacts/mysql-8.0.spdx.json \
+              release-artifacts/mysql-8.0.openvex.json \
+              release-artifacts/mysql-8.0.gpl-source-manifest.json \
+              release-artifacts/mysql-8.0.trivy.json \
+              release-artifacts/mysql-8.0-gpl-sources/*
+            docker buildx imagetools create -t "${REPO}:${IMM}" "${REPO}@${DIG}"
+            gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+            for FLT in ${{ needs.plan.outputs.mysql_floating }}; do
+              docker buildx imagetools create -t "${REPO}:${FLT}" "${REPO}@${DIG}"
+            done
+          fi
+
+          if [ "${{ needs.plan.outputs.runtime_enabled }}" = "true" ]; then
+            REPO="${{ needs.plan.outputs.runtime_repo }}"
+            CLI_DIG="${{ needs.assemble-and-verify-candidate.outputs.runtime_cli_digest }}"
+            FPM_DIG="${{ needs.assemble-and-verify-candidate.outputs.runtime_fpm_digest }}"
+            CLI_IMM="${{ needs.plan.outputs.runtime_cli_immutable }}"
+            FPM_IMM="${{ needs.plan.outputs.runtime_fpm_immutable }}"
+            REL_TAG="runtime-${CLI_IMM%-cli*}"
+            gh release create "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft \
+              --title "OpenELS for PHP 8.1 (${REL_TAG})" \
+              --notes "Verified multi-arch community build ('OpenELS for PHP' per PHP License 3.01 Clause 4). CLI: ${REPO}@${CLI_DIG}, FPM: ${REPO}@${FPM_DIG}. Includes custom SPDX SBOM, OpenVEX v0.2.0, full-image GPL/LGPL source manifest, and Trivy OS scan." \
+              release-artifacts/runtime-8.1-cli.spdx.json \
+              release-artifacts/runtime-8.1-cli.openvex.json \
+              release-artifacts/runtime-8.1-cli.gpl-source-manifest.json \
+              release-artifacts/runtime-8.1-cli.trivy.json \
+              release-artifacts/runtime-8.1-fpm.spdx.json \
+              release-artifacts/runtime-8.1-fpm.openvex.json \
+              release-artifacts/runtime-8.1-fpm.gpl-source-manifest.json \
+              release-artifacts/runtime-8.1-fpm.trivy.json
+            docker buildx imagetools create -t "${REPO}:${CLI_IMM}" "${REPO}@${CLI_DIG}"
+            docker buildx imagetools create -t "${REPO}:${FPM_IMM}" "${REPO}@${FPM_DIG}"
+            gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+            docker buildx imagetools create -t "${REPO}:${{ needs.plan.outputs.runtime_cli_floating }}" "${REPO}@${CLI_DIG}"
+            docker buildx imagetools create -t "${REPO}:${{ needs.plan.outputs.runtime_fpm_floating }}" "${REPO}@${FPM_DIG}"
+          fi

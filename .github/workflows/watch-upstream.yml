@@ -1,0 +1,93 @@
+name: Watch Upstream Security Backports
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: watch-upstream
+  cancel-in-progress: true
+
+jobs:
+  fetch-and-parse:
+    name: Fetch & Validate Upstream Feeds (Read-Only)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      has_updates: ${{ steps.watch.outputs.has_updates }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Run read-only structured upstream watcher
+        id: watch
+        run: |
+          uv sync --project tools --frozen
+          uv run --project tools openels watch --repo-root . --output watch-report.json
+          uv run --project tools python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from openels.watch import WatchReport
+
+          report = WatchReport.model_validate(json.loads(Path("watch-report.json").read_text()))
+          if any(p.history_rewritten for p in report.runtime_php):
+              raise SystemExit("CRITICAL: Upstream git history rewrite / force-push detected!")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as fh:
+              fh.write(f"has_updates={'true' if report.has_updates else 'false'}\n")
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: upstream-watch-report
+          path: watch-report.json
+          retention-days: 3
+
+  open-update-pr:
+    name: Apply Validated Recipe Updates & Open PR
+    needs: fetch-and-parse
+    if: needs.fetch-and-parse.outputs.has_updates == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: upstream-watch-report
+          path: .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Apply validated report, re-render Dockerfiles & validate
+        run: |
+          uv sync --project tools --frozen
+          uv run --project tools openels apply-watch --repo-root . --report watch-report.json
+          uv run --project tools openels validate --repo-root .
+          uv run --project tools openels render --repo-root . --check
+          rm -f watch-report.json
+
+      - name: Create automated update Pull Request
+        uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7
+        with:
+          branch: chore/upstream-security-update
+          commit-message: "chore(upstream): bump pinned security backport recipes"
+          title: "chore(upstream): automated security backport update"
+          body: |
+            Automated update generated from validated upstream security feeds.
+            - All recipe schemas and G5 legal gates passed `openels validate`.
+            - Dockerfiles and transparency JSON API were deterministically regenerated via `openels render`.
+            - Please review full dual-arch `pr-verify.yml` results before merging and triggering `release.yml`.
+          delete-branch: true

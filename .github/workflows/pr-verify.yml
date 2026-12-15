@@ -1,0 +1,150 @@
+name: PR Verify (G1-G5)
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pr-verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-unit:
+    name: Recipe Validation, Render Drift, Lint & Unit Tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python toolchain
+        run: uv sync --project tools --frozen
+
+      - name: Validate recipes and G5 legal gates
+        run: uv run --project tools openels validate --repo-root .
+
+      - name: Check rendered Dockerfile and API drift
+        run: uv run --project tools openels render --repo-root . --check
+
+      - name: Run unit tests (schemas, legal gates, SBOM/OpenVEX, GPL manifest)
+        run: uv run --project tools pytest -v tests/test_recipes_and_legal.py
+
+      - name: ShellCheck container entrypoints and scripts
+        run: |
+          shellcheck images/mysql/8.0/docker-entrypoint.sh
+          shellcheck -S error -s sh \
+            images/runtime-php/common/scripts/docker-php-entrypoint \
+            images/runtime-php/common/scripts/docker-php-source \
+            images/runtime-php/common/scripts/docker-php-ext-configure \
+            images/runtime-php/common/scripts/docker-php-ext-install \
+            images/runtime-php/common/scripts/docker-php-ext-enable
+
+      - name: Hadolint rendered Dockerfiles
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
+        with:
+          dockerfile: images/mysql/8.0/Dockerfile
+          config: .hadolint.yaml
+
+      - name: Hadolint OpenELS for PHP 8.1 Dockerfiles
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
+        with:
+          dockerfile: |
+            images/runtime-php/8.1/cli/Dockerfile
+            images/runtime-php/8.1/fpm/Dockerfile
+          config: .hadolint.yaml
+
+  container-qa:
+    name: Container Build & E2E QA (${{ matrix.arch }})
+    needs: lint-and-unit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            trivy_arch: 64bit
+            syft_arch: amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            trivy_arch: ARM64
+            syft_arch: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      TRIVY_VERSION: "0.77.0"
+      SYFT_VERSION: "1.57.2"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python toolchain
+        run: uv sync --project tools --frozen
+
+      - name: Install pinned Trivy and Syft binaries
+        run: |
+          set -eux
+          mkdir -p "${HOME}/.local/bin"
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${{ matrix.trivy_arch }}.tar.gz" \
+            | tar -xz -C "${HOME}/.local/bin" trivy
+          curl -fsSL "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_${{ matrix.syft_arch }}.tar.gz" \
+            | tar -xz -C "${HOME}/.local/bin" syft
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+      - name: Build MySQL 8.0 Compat image (native ${{ matrix.arch }})
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images/mysql/8.0
+          file: images/mysql/8.0/Dockerfile
+          load: true
+          tags: openels-pr/mysql-compat:8.0
+          cache-from: type=gha,scope=mysql80-${{ matrix.arch }}
+          cache-to: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('type=gha,mode=max,scope=mysql80-{0}', matrix.arch) || '' }}
+
+      - name: Build OpenELS for PHP 8.1 CLI image (native ${{ matrix.arch }})
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images/runtime-php
+          file: images/runtime-php/8.1/cli/Dockerfile
+          load: true
+          tags: openels-pr/els-for-php:8.1-cli
+          cache-from: type=gha,scope=runtime81-cli-${{ matrix.arch }}
+          cache-to: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('type=gha,mode=max,scope=runtime81-cli-{0}', matrix.arch) || '' }}
+
+      - name: Build OpenELS for PHP 8.1 FPM image (native ${{ matrix.arch }})
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images/runtime-php
+          file: images/runtime-php/8.1/fpm/Dockerfile
+          load: true
+          tags: openels-pr/els-for-php:8.1-fpm
+          cache-from: type=gha,scope=runtime81-fpm-${{ matrix.arch }}
+          cache-to: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('type=gha,mode=max,scope=runtime81-fpm-{0}', matrix.arch) || '' }}
+
+      - name: Run full G1-G5 container QA suite
+        env:
+          OPENELS_MYSQL80_IMAGE: openels-pr/mysql-compat:8.0
+          OPENELS_PHP81_CLI_IMAGE: openels-pr/els-for-php:8.1-cli
+          OPENELS_PHP81_FPM_IMAGE: openels-pr/els-for-php:8.1-fpm
+        run: uv run --project tools pytest -v -m container tests/

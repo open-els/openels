@@ -1,0 +1,24 @@
+WRITTEN OFFER FOR CORRESPONDING SOURCE CODE (GPLv2 Section 3(b) / LGPL)
+
+This container image is distributed by the OpenELS Project (https://github.com/open-els)
+and contains free software licensed under the GNU General Public License (GPL)
+and GNU Lesser General Public License (LGPL), including distro system packages
+and (where applicable) MySQL Community Server and modified entrypoint scripts.
+
+For at least three (3) years from the publication date of this image, OpenELS
+will provide to any third party a complete machine-readable copy of the
+corresponding source code, build scripts, and patches for all GPL/LGPL
+components distributed in this image, free of charge via HTTPS download (or at
+cost of physically performing source distribution):
+
+  1. Release Archives & Primary Sources:
+     https://github.com/open-els/openels/releases
+
+  2. Full-Image GPL/LGPL Package Manifest:
+     See gpl-source-manifest.json attached to the matching GitHub Release,
+     referencing exact locked snapshot.ubuntu.com / snapshot.debian.org timestamps.
+
+  3. Direct Source Request:
+     Open an issue labeled "gpl-source-request" at
+     https://github.com/open-els/openels/issues referencing this image's
+     @sha256 digest.

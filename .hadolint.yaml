@@ -1,0 +1,8 @@
+ignored:
+  - DL3008  # Packages are pinned via snapshot.ubuntu.com / snapshot.debian.org timestamps and explicit main package versions
+  - DL3009  # Lists cleaned in same RUN layer
+  - DL3015  # --no-install-recommends enforced explicitly
+  - DL4006  # pipefail set explicitly inside RUN via bash or set -eux
+trustedRegistries:
+  - docker.io
+  - ghcr.io

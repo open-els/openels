@@ -1,0 +1,90 @@
+name: Weekly Base OS & APT Snapshot Rebuild
+
+on:
+  schedule:
+    - cron: "35 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: rebuild-base
+  cancel-in-progress: true
+
+jobs:
+  check-base:
+    name: Check Base Image Digests & APT Snapshots (Read-Only)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      has_updates: ${{ steps.check.outputs.has_updates }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Check latest base image digests and snapshots
+        id: check
+        run: |
+          uv sync --project tools --frozen
+          uv run --project tools openels check-base --repo-root . --output base-report.json
+          uv run --project tools python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from openels.watch import BaseWatchReport
+
+          report = BaseWatchReport.model_validate(json.loads(Path("base-report.json").read_text()))
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as fh:
+              fh.write(f"has_updates={'true' if report.has_updates else 'false'}\n")
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: base-image-report
+          path: base-report.json
+          retention-days: 3
+
+  open-base-pr:
+    name: Bump Base OS Digests & Open PR
+    needs: check-base
+    if: needs.check-base.outputs.has_updates == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: base-image-report
+          path: .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Apply base OS digest & snapshot refresh
+        run: |
+          uv sync --project tools --frozen
+          uv run --project tools openels apply-base --repo-root . --report base-report.json
+          uv run --project tools openels validate --repo-root .
+          uv run --project tools openels render --repo-root . --check
+          rm -f base-report.json
+
+      - name: Create automated base rebuild Pull Request
+        uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7
+        with:
+          branch: chore/weekly-base-os-refresh
+          commit-message: "chore(base): refresh pinned base image digests and APT snapshots"
+          title: "chore(base): weekly base OS security & snapshot refresh"
+          body: |
+            Automated weekly base OS refresh to pick up latest Ubuntu 24.04 and Debian 12 OS security patches (`glibc`, `openssl`, `libxml2`, etc.).
+            - Bumps `revision` so immutable release tags remain strictly non-overwriting.
+            - Re-validated with `openels validate` and `openels render --check`.
+          delete-branch: true

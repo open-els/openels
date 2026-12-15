@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+.DS_Store
+# Local lab / internal planning artifacts (excluded from public repo)
+phase0/
+OPENELS_ARCHITECTURE_AND_PHASE0_1_PLAN.md
+artifacts/
+*.tar.xz
+*.tar.gz
+*.deb
