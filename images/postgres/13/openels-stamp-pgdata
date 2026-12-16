@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 OpenELS Contributors
+#
+# Records the current container OS distro and glibc version inside $PGDATA/.openels-pgdata-meta.json
+# after an operator has completed PostgreSQL 13 cross-glibc REINDEX and ALTER COLLATION REFRESH VERSION.
+
+set -Eeuo pipefail
+
+# shellcheck source=../../common/openels-guard.sh
+. /usr/local/lib/openels/openels-guard.sh
+
+PG_MAJOR="${PG_MAJOR:-13}"
+PGDATA="$(openels_normalize_path "${1:-${PGDATA:-/var/lib/postgresql/data}}")"
+
+if [ -L "$PGDATA" ] || [ ! -d "$PGDATA" ]; then
+  openels_log_err "PGDATA must be an existing non-symlink directory: '$PGDATA'"
+  exit 1
+fi
+
+PGVER_FILE="${PGDATA}/PG_VERSION"
+if [ -L "$PGVER_FILE" ] || [ ! -f "$PGVER_FILE" ]; then
+  openels_log_err "Missing initialized PostgreSQL PG_VERSION file at '$PGVER_FILE'"
+  exit 1
+fi
+
+EXISTING_MAJOR="$(tr -d ' \t\r\n' < "$PGVER_FILE")"
+if [ "$EXISTING_MAJOR" != "$PG_MAJOR" ]; then
+  openels_log_err "Refusing to stamp incompatible PGDATA major version '${EXISTING_MAJOR:-unknown}' (expected '${PG_MAJOR}')."
+  exit 1
+fi
+
+if [ "$(id -u)" = "0" ]; then
+  openels_exec_as_user 999 999 "$0" "$PGDATA"
+fi
+
+STAMP_FILE="${PGDATA}/.openels-pgdata-meta.json"
+openels_write_meta_stamp "$STAMP_FILE" "postgres" "$PG_MAJOR"
+openels_log_info "Stamped PostgreSQL ${PG_MAJOR} collation metadata at '$STAMP_FILE':"
+cat "$STAMP_FILE"

@@ -30,6 +30,26 @@ _oels_json_escape() {
   printf '%s' "$1" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
+# Internal helper: strip trailing slashes (preserving bare '/') and reject empty or leading-dash paths
+# so `[ -L "$path" ]` cannot be bypassed by trailing slashes and tools never parse paths as options.
+openels_normalize_path() {
+  _oels_raw="$1"
+  if [ -z "$_oels_raw" ]; then
+    openels_log_err "Refusing empty managed directory path."
+    exit 1
+  fi
+  case "$_oels_raw" in
+    -*)
+      openels_log_err "Refusing managed directory path starting with '-': $_oels_raw"
+      exit 1
+      ;;
+  esac
+  while [ "$_oels_raw" != "/" ] && [ "${_oels_raw%/}" != "$_oels_raw" ]; do
+    _oels_raw="${_oels_raw%/}"
+  done
+  printf '%s' "$_oels_raw"
+}
+
 # Usage: openels_file_env VAR [DEFAULT]
 # Supports official Docker *_FILE secret conventions with strict mutual exclusion.
 openels_file_env() {
@@ -76,7 +96,7 @@ openels_file_env() {
 # Usage: openels_check_dir_ownership DIR TARGET_UID TARGET_GID [OVERRIDE_VAR]
 # Fail-closed guard against blind recursive chown and symlink dereference on mounted volumes.
 openels_check_dir_ownership() {
-  _oels_dir="$1"
+  _oels_dir="$(openels_normalize_path "$1")"
   _oels_target_uid="$2"
   _oels_target_gid="$3"
   _oels_override_var="${4:-OPENELS_CHOWN_EXISTING_DATADIR}"
@@ -110,12 +130,12 @@ openels_check_dir_ownership() {
       openels_log_err "Expected data directory path is not a directory: $_oels_dir"
       exit 1
     fi
-    mkdir -p "$_oels_dir"
-    chown --no-dereference "$_oels_target_uid:$_oels_target_gid" "$_oels_dir"
+    mkdir -p -- "$_oels_dir"
+    chown --no-dereference -- "$_oels_target_uid:$_oels_target_gid" "$_oels_dir"
     return 0
   fi
 
-  if ! _oels_dir_uid="$(stat -c '%u' "$_oels_dir")" || ! _oels_dir_gid="$(stat -c '%g' "$_oels_dir")"; then
+  if ! _oels_dir_uid="$(stat -c '%u' -- "$_oels_dir")" || ! _oels_dir_gid="$(stat -c '%g' -- "$_oels_dir")"; then
     openels_log_err "Failed to stat data directory ownership: $_oels_dir"
     exit 1
   fi
@@ -128,7 +148,7 @@ openels_check_dir_ownership() {
 
   if [ -z "$_oels_has_entries" ]; then
     if [ "$_oels_dir_uid" != "$_oels_target_uid" ] || [ "$_oels_dir_gid" != "$_oels_target_gid" ]; then
-      chown --no-dereference "$_oels_target_uid:$_oels_target_gid" "$_oels_dir"
+      chown --no-dereference -- "$_oels_target_uid:$_oels_target_gid" "$_oels_dir"
     fi
     return 0
   fi
@@ -152,7 +172,7 @@ openels_check_dir_ownership() {
       exit 1
     fi
     openels_log_warn "$_oels_override_var=1 explicitly set; recursively updating ownership of $_oels_dir to ${_oels_target_uid}:${_oels_target_gid}."
-    chown -R --no-dereference "$_oels_target_uid:$_oels_target_gid" "$_oels_dir"
+    chown -R --no-dereference -- "$_oels_target_uid:$_oels_target_gid" "$_oels_dir"
     return 0
   fi
 
@@ -180,10 +200,42 @@ openels_exec_as_user() {
   exec "$@"
 }
 
+# Usage: openels_detect_os_family
+# Prints stable OS major family (e.g. almalinux-9, debian-12, ubuntu-24) for collation guards.
+openels_detect_os_family() {
+  _oels_id="unknown"
+  _oels_ver=""
+  if [ -r /etc/os-release ]; then
+    _oels_id="$(awk -F= '$1=="ID"{gsub(/"/,"",$2); print $2}' /etc/os-release)"
+    _oels_ver="$(awk -F= '$1=="VERSION_ID"{gsub(/"/,"",$2); print $2}' /etc/os-release)"
+  fi
+  _oels_major="${_oels_ver%%.*}"
+  if [ -n "$_oels_id" ] && [ -n "$_oels_major" ]; then
+    printf '%s-%s' "$_oels_id" "$_oels_major"
+  elif [ -n "$_oels_id" ]; then
+    printf '%s' "$_oels_id"
+  else
+    printf 'unknown'
+  fi
+}
+
+# Usage: openels_detect_icu_version
+# Prints installed libicu upstream version (e.g. '67.1') or 'none' when libicu is absent.
+openels_detect_icu_version() {
+  _oels_icu=""
+  if command -v rpm >/dev/null 2>&1; then
+    _oels_icu="$(rpm -q --qf '%{VERSION}\n' libicu 2>/dev/null | head -n 1 || true)"
+  elif command -v dpkg-query >/dev/null 2>&1; then
+    _oels_icu="$(dpkg-query -W -f='${Version}\n' 'libicu[0-9]*' 2>/dev/null | head -n 1 | sed 's/-[^-]*$//' || true)"
+  fi
+  [ -n "$_oels_icu" ] || _oels_icu="none"
+  printf '%s' "$_oels_icu"
+}
+
 # Usage: openels_write_meta_stamp FILE PRODUCT SERIES
-# Records OS distro and glibc version metadata atomically inside an initialized data directory.
+# Records OS distro, os_family, glibc version, and ICU version atomically inside a data directory.
 openels_write_meta_stamp() {
-  _oels_stamp_file="$1"
+  _oels_stamp_file="$(openels_normalize_path "$1")"
   _oels_product="$2"
   _oels_series="$3"
 
@@ -201,6 +253,8 @@ openels_write_meta_stamp() {
     fi
   fi
   [ -n "$_oels_distro_id" ] || _oels_distro_id="unknown"
+  _oels_os_family="$(openels_detect_os_family)"
+  _oels_icu_ver="$(openels_detect_icu_version)"
 
   _oels_glibc_ver=""
   if _oels_glibc_raw="$(getconf GNU_LIBC_VERSION 2>/dev/null)"; then
@@ -209,13 +263,15 @@ openels_write_meta_stamp() {
   [ -n "$_oels_glibc_ver" ] || _oels_glibc_ver="unknown"
 
   _oels_created_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  _oels_tmp_stamp="$(mktemp "$(dirname "$_oels_stamp_file")/.openels-meta.XXXXXX")"
-  printf '{"schema_version":1,"product":"%s","series":"%s","distro_id":"%s","glibc_version":"%s","created_at":"%s"}\n' \
+  _oels_tmp_stamp="$(mktemp "$(dirname -- "$_oels_stamp_file")/.openels-meta.XXXXXX")"
+  printf '{"schema_version":2,"product":"%s","series":"%s","distro_id":"%s","os_family":"%s","glibc_version":"%s","icu_version":"%s","created_at":"%s"}\n' \
     "$(_oels_json_escape "$_oels_product")" \
     "$(_oels_json_escape "$_oels_series")" \
     "$(_oels_json_escape "$_oels_distro_id")" \
+    "$(_oels_json_escape "$_oels_os_family")" \
     "$(_oels_json_escape "$_oels_glibc_ver")" \
+    "$(_oels_json_escape "$_oels_icu_ver")" \
     "$(_oels_json_escape "$_oels_created_at")" > "$_oels_tmp_stamp"
-  chmod 0644 "$_oels_tmp_stamp"
-  mv -f "$_oels_tmp_stamp" "$_oels_stamp_file"
+  chmod 0644 -- "$_oels_tmp_stamp"
+  mv -f -- "$_oels_tmp_stamp" "$_oels_stamp_file"
 }

@@ -1,0 +1,43 @@
+OpenELS Corresponding Source Code Written Offer (GPLv2 Section 3(b) / LGPL / Copyleft)
+======================================================================================
+
+This OpenELS container image packages AlmaLinux 9 Full-Life security-maintained
+PostgreSQL 13 (PostgreSQL License) together with AlmaLinux 9 base and runtime
+system RPM packages, some of which are licensed under the GNU General Public
+License (GPL), Lesser General Public License (LGPL), or other Copyleft licenses.
+
+1. Primary PostgreSQL Source RPM & Locked Binary RPMs:
+   The exact GPG- and SHA-256-verified AlmaLinux 9 PostgreSQL 13 source RPM
+   (postgresql-13.23-*.src.rpm), rendered Dockerfile, entrypoint scripts,
+   SHA256SUMS, and locked binary RPM metadata are archived directly on the
+   corresponding GitHub Release at:
+     https://github.com/open-els/openels/releases
+
+2. Full-Image Copyleft SRPM Archive (100% Deduplicated Coverage):
+   Because active RPM repositories supersede intermediate errata NVRAs, OpenELS
+   immutably archives 100% of Copyleft (GPL/LGPL/AGPL/MPL) source RPMs present
+   in this image:
+     - Base-layer Copyleft SRPMs are deduplicated by base image digest under
+       the shared GitHub Release tag `srpms-almalinux9-<base_digest_prefix>`.
+     - Incremental/upgraded Copyleft SRPMs are bundled on this stack's GitHub
+       Release alongside a complete machine-readable manifest
+       (gpl-source-manifest.json) mapping every installed Copyleft RPM via
+       structured SPDX/Fedora license expression evaluation to its archived
+       SRPM SHA-256 and GitHub Release asset.
+
+3. 3-Year Written Offer:
+   Valid for at least three (3) years from the publication date of this image,
+   OpenELS will provide to any third party, for a charge no more than the cost of
+   physically performing source distribution, a complete machine-readable copy of
+   the corresponding source code for all Copyleft binaries included in this image.
+   To request corresponding source code, open a source-request issue at:
+     https://github.com/open-els/openels/issues
+
+Non-Affiliation & Cryptographic Boundary Notice:
+   OpenELS is an independent community project and is not affiliated with,
+   sponsored by, or endorsed by the PostgreSQL Global Development Group (PGDG),
+   AlmaLinux OS Foundation, or Red Hat, Inc.
+   AlmaLinux 9 Full-Life provides enterprise security updates through 2032-05.
+   System OpenSSL 3.5.x enables hybrid post-quantum TLS 1.3 key exchange
+   (X25519MLKEM768) when supported by peers; this mitigates HNDL risk and does
+   not constitute a claim of NSA CNSA 2.0 compliance.

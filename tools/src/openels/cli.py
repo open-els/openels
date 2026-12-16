@@ -7,9 +7,11 @@ from pathlib import Path
 
 from openels.models import (
     DIGEST_RE,
+    SAFE_TAG_RE,
     SHA256_HEX_RE,
     MysqlRecipe,
     NginxRecipe,
+    PostgresRecipe,
     RedisRecipe,
     RuntimePhpRecipe,
     atomic_write_text,
@@ -20,12 +22,20 @@ from openels.models import (
 from openels.render import render_all
 from openels.sbom_vex import (
     build_gpl_source_manifest,
+    build_rpm_copyleft_source_manifest,
     generate_openvex,
     inspect_image_dpkg_packages,
+    inspect_image_rpm_packages,
     merge_custom_spdx,
     parse_dpkg_inspection_tsv,
+    parse_rpm_inspection_tsv,
 )
-from openels.verify_source import verify_debian_sources, verify_mysql_sources
+from openels.verify_source import (
+    archive_almalinux_copyleft_srpms,
+    verify_almalinux_sources,
+    verify_debian_sources,
+    verify_mysql_sources,
+)
 from openels.watch import (
     BaseWatchReport,
     WatchReport,
@@ -200,6 +210,25 @@ def _cmd_sbom_vex(args: argparse.Namespace) -> int:
                             f"evaluated_version={r.evaluated_version!r} does not match recipe "
                             f"package_version={recipe.upstream.package_version!r}."
                         )
+        elif isinstance(recipe, PostgresRecipe):
+            recipe_path_norm = Path(args.recipe).as_posix()
+            for pg in wdata.postgres:
+                path_matches = recipe_path_norm.endswith(pg.recipe_path)
+                if pg.series == recipe.series and pg.module_stream == recipe.upstream.module_stream and path_matches:
+                    matched = True
+                    if (
+                        pg.current_evr != recipe.upstream.package_evr
+                        or pg.evaluated_evr != recipe.upstream.package_evr
+                    ):
+                        raise ValueError(
+                            f"Refusing OpenVEX generation for postgres/{recipe.series}: watch report "
+                            f"evaluated_evr={pg.evaluated_evr!r} / current_evr={pg.current_evr!r} "
+                            f"does not match recipe package_evr={recipe.upstream.package_evr!r}. "
+                            "Run `openels watch --pinned` to anchor VEX strictly to the built recipe."
+                        )
+                    vuln_ids.extend(pg.post_eol_cves)
+                    verified_fixed_ids.update(pg.verified_fixed_cves)
+                    advisory_details.update(pg.oval_cross_check)
         elif isinstance(recipe, RuntimePhpRecipe):
             for p in wdata.runtime_php:
                 if p.series == recipe.series:
@@ -271,6 +300,42 @@ def _cmd_gpl_manifest(args: argparse.Namespace) -> int:
     except ValueError:
         rel_recipe = recipe_path.name
 
+    primary_sha256s = (
+        _parse_sha256sums(Path(args.primary_sha256sums)) if args.primary_sha256sums else None
+    )
+
+    if isinstance(recipe, PostgresRecipe):
+        if args.rpm_tsv:
+            rpm_packages = parse_rpm_inspection_tsv(Path(args.rpm_tsv).read_text(encoding="utf-8"))
+        elif args.image_local_tag:
+            rpm_packages = inspect_image_rpm_packages(args.image_local_tag)
+        else:
+            print("ERROR: Must supply either --image-local-tag or --rpm-tsv", file=sys.stderr)
+            return 1
+        srpm_index = (
+            json.loads(Path(args.srpm_archive_index).read_text(encoding="utf-8"))
+            if args.srpm_archive_index
+            else None
+        )
+        manifest = build_rpm_copyleft_source_manifest(
+            recipe=recipe,
+            recipe_rel_path=rel_recipe,
+            image_ref=args.image_ref,
+            image_digest=args.image_digest,
+            packages=rpm_packages,
+            srpm_archive_index=srpm_index,
+            primary_source_sha256s=primary_sha256s,
+            require_complete_archive=args.require_complete_archive,
+        )
+        out_path = Path(args.out)
+        atomic_write_text(out_path, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+        print(
+            f"Wrote RPM Copyleft source manifest ({manifest['gpl_lgpl_source_package_count']} Copyleft SRPMs, "
+            f"{manifest['copyleft_srpms_archived_count']} archived, out of "
+            f"{manifest['total_rpm_packages_inspected']} RPMs) -> {out_path}"
+        )
+        return 0
+
     if args.dpkg_tsv:
         packages = parse_dpkg_inspection_tsv(Path(args.dpkg_tsv).read_text(encoding="utf-8"))
     elif args.image_local_tag:
@@ -278,10 +343,6 @@ def _cmd_gpl_manifest(args: argparse.Namespace) -> int:
     else:
         print("ERROR: Must supply either --image-local-tag or --dpkg-tsv", file=sys.stderr)
         return 1
-
-    primary_sha256s = (
-        _parse_sha256sums(Path(args.primary_sha256sums)) if args.primary_sha256sums else None
-    )
 
     manifest = build_gpl_source_manifest(
         recipe=recipe,
@@ -296,6 +357,52 @@ def _cmd_gpl_manifest(args: argparse.Namespace) -> int:
     print(
         f"Wrote GPL/LGPL source manifest ({manifest['gpl_lgpl_source_package_count']} GPL/LGPL source pkgs "
         f"out of {manifest['total_dpkg_packages_inspected']} binary pkgs) -> {out_path}"
+    )
+    return 0
+
+
+def _cmd_archive_srpms(args: argparse.Namespace) -> int:
+    if not SAFE_TAG_RE.match(args.app_release_tag) or "/" in args.app_release_tag or ".." in args.app_release_tag:
+        raise ValueError(f"Invalid --app-release-tag (must match SAFE_TAG_RE): {args.app_release_tag!r}")
+    recipe = load_recipe(Path(args.recipe))
+    if not isinstance(recipe, PostgresRecipe):
+        raise ValueError(f"archive-srpms currently supports AlmaLinux RPM recipes only, got {recipe.product_type!r}")
+
+    if args.rpm_tsv:
+        img_pkgs = parse_rpm_inspection_tsv(Path(args.rpm_tsv).read_text(encoding="utf-8"))
+    elif args.image_local_tag:
+        img_pkgs = inspect_image_rpm_packages(args.image_local_tag)
+    else:
+        raise ValueError("Must supply either --image-local-tag or --rpm-tsv")
+
+    if args.base_rpm_tsv:
+        base_pkgs = parse_rpm_inspection_tsv(Path(args.base_rpm_tsv).read_text(encoding="utf-8"))
+    else:
+        base_ref = f"{recipe.base_image.repository}:{recipe.base_image.tag}@{recipe.base_image.digest}"
+        base_pkgs = inspect_image_rpm_packages(base_ref)
+
+    img_copyleft = {p.sourcerpm for p in img_pkgs if p.requires_copyleft}
+    base_copyleft = {p.sourcerpm for p in base_pkgs if p.requires_copyleft}
+    existing_base_index = (
+        json.loads(Path(args.existing_base_index).read_text(encoding="utf-8"))
+        if args.existing_base_index and Path(args.existing_base_index).is_file()
+        else None
+    )
+
+    index_payload = archive_almalinux_copyleft_srpms(
+        recipe=recipe,
+        image_copyleft_srpms=img_copyleft,
+        base_copyleft_srpms=base_copyleft,
+        out_dir=Path(args.out_dir),
+        app_release_tag=args.app_release_tag,
+        existing_base_index=existing_base_index,
+        download_base=not args.no_download_base,
+        download_incremental=not args.no_download_incremental,
+    )
+    print(
+        f"Archived AlmaLinux Copyleft SRPMs: total={index_payload['total_copyleft_srpm_count']} "
+        f"(base={index_payload['base_srpm_count']} reused={index_payload['base_bundle_reused']}, "
+        f"incremental={index_payload['incremental_srpm_count']}) -> {args.out_dir}"
     )
     return 0
 
@@ -318,8 +425,16 @@ def _cmd_verify_source(args: argparse.Namespace) -> int:
             debian_keyring=Path(args.debian_keyring) if args.debian_keyring else None,
             require_gpg=args.require_gpg,
         )
+    elif isinstance(recipe, PostgresRecipe):
+        results = verify_almalinux_sources(
+            recipe=recipe,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            download=args.download,
+            require_gpg=args.require_gpg,
+            download_rpms=args.download_rpms,
+        )
     else:
-        print(f"Skipping Debian/Ubuntu .dsc archive check for {recipe.product_type} (git-pinned upstream).")
+        print(f"Skipping Debian/Ubuntu/AlmaLinux archive check for {recipe.product_type} (git-pinned upstream).")
         return 0
     for fname, info in sorted(results.items()):
         print(f"VERIFIED  {fname}  {info}")
@@ -345,7 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch = sub.add_parser("watch", help="Query upstream security feeds (read-only).")
     p_watch.add_argument("--repo-root", default=".", help="Path to OpenELS repository root.")
     p_watch.add_argument(
-        "--target", choices=["all", "mysql", "runtime-php", "nginx", "redis"], default="all"
+        "--target", choices=["all", "mysql", "runtime-php", "nginx", "redis", "postgres"], default="all"
     )
     p_watch.add_argument(
         "--cross-check-limit",
@@ -391,27 +506,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_sv.add_argument("--watch-report", default=None)
     p_sv.set_defaults(func=_cmd_sbom_vex)
 
-    p_gpl = sub.add_parser("gpl-manifest", help="Generate full-image GPL/LGPL source manifest.")
+    p_gpl = sub.add_parser("gpl-manifest", help="Generate full-image GPL/LGPL/Copyleft source manifest.")
     p_gpl.add_argument("--repo-root", default=".")
     p_gpl.add_argument("--recipe", required=True)
     p_gpl.add_argument("--image-ref", required=True)
     p_gpl.add_argument("--image-digest", required=True)
     p_gpl.add_argument("--image-local-tag", default=None)
     p_gpl.add_argument("--dpkg-tsv", default=None)
+    p_gpl.add_argument("--rpm-tsv", default=None)
+    p_gpl.add_argument("--srpm-archive-index", default=None)
+    p_gpl.add_argument(
+        "--require-complete-archive",
+        action="store_true",
+        help="Fail Gate G5 if any installed RPM Copyleft SRPM lacks an archived SHA-256 entry.",
+    )
     p_gpl.add_argument("--primary-sha256sums", default=None)
     p_gpl.add_argument("--out", required=True)
     p_gpl.set_defaults(func=_cmd_gpl_manifest)
 
-    p_vs = sub.add_parser("verify-source", help="Verify/download GPLv2 upstream source archives.")
+    p_arch = sub.add_parser(
+        "archive-srpms",
+        help="Resolve, GPG-verify, and archive deduplicated AlmaLinux Copyleft SRPM bundles.",
+    )
+    p_arch.add_argument("--recipe", required=True)
+    p_arch.add_argument("--image-local-tag", default=None)
+    p_arch.add_argument("--rpm-tsv", default=None)
+    p_arch.add_argument("--base-rpm-tsv", default=None)
+    p_arch.add_argument("--app-release-tag", required=True)
+    p_arch.add_argument("--existing-base-index", default=None)
+    p_arch.add_argument("--out-dir", required=True)
+    p_arch.add_argument("--no-download-base", action="store_true")
+    p_arch.add_argument("--no-download-incremental", action="store_true")
+    p_arch.set_defaults(func=_cmd_archive_srpms)
+
+    p_vs = sub.add_parser("verify-source", help="Verify/download upstream source archives.")
     p_vs.add_argument("--recipe", required=True)
     p_vs.add_argument("--out-dir", default=None)
     p_vs.add_argument("--download", action="store_true")
+    p_vs.add_argument("--download-rpms", action="store_true")
     p_vs.add_argument("--ubuntu-keyring", default=None)
     p_vs.add_argument("--debian-keyring", default=None)
     p_vs.add_argument(
         "--require-gpg",
         action="store_true",
-        help="Fail if archive keyring is missing when verifying Debian/Ubuntu InRelease chain.",
+        help="Fail if archive keyring/signature verification cannot complete.",
     )
     p_vs.set_defaults(func=_cmd_verify_source)
 

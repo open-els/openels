@@ -33,6 +33,20 @@
       "detail_api": "/api/v1/nginx/1.24.json"
     },
     {
+      "product_type": "postgres",
+      "series": "13",
+      "repository": "ghcr.io/open-els/postgres-compat",
+      "immutable_tags": [
+        "13.23-11.el9_9-r1"
+      ],
+      "floating_tags": [
+        "13",
+        "13.23"
+      ],
+      "upstream_provider": "AlmaLinux 9 AppStream (Full-Life)",
+      "detail_api": "/api/v1/postgres/13.json"
+    },
+    {
       "product_type": "redis",
       "series": "7.0",
       "repository": "ghcr.io/open-els/redis-compat",

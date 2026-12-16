@@ -13,6 +13,7 @@ on:
           - mysql-8.0
           - nginx-1.24
           - redis-7.0
+          - postgres-13
           - runtime-all
           - runtime-7.4
           - runtime-8.0
@@ -88,16 +89,18 @@ jobs:
       - name: Compute per-arch build matrix & per-series QA/publish matrix
         id: plan
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_STACK: ${{ inputs.stack }}
           SKIP_EXISTING: ${{ inputs.skip_existing_immutable }}
         run: |
           uv run --project tools python - <<'PY'
           import json, os, subprocess
           from pathlib import Path
-          from openels.models import MysqlRecipe, NginxRecipe, RedisRecipe, RuntimePhpRecipe, load_all_recipes
+          from openels.models import MysqlRecipe, NginxRecipe, PostgresRecipe, RedisRecipe, RuntimePhpRecipe, load_all_recipes
 
           stack = os.environ["INPUT_STACK"]
           skip_existing = os.environ.get("SKIP_EXISTING", "true").lower() == "true"
+          gh_repo = os.environ["GITHUB_REPOSITORY"]
 
           def tag_exists_fail_closed(repo: str, tag: str) -> bool:
               """Return True if tag exists, False ONLY on explicit 404/not-found; fail closed otherwise."""
@@ -115,6 +118,25 @@ jobs:
                   f"ERROR (fail-closed): Unable to determine if immutable tag {repo}:{tag} exists: {p.stderr.strip()}"
               )
 
+          def assert_release_published_before_skip(rel_tag: str, repo: str, imm: str) -> None:
+              """Refuse to silently skip an existing immutable tag unless its GitHub Release is published (non-draft)."""
+              p = subprocess.run(
+                  ["gh", "release", "view", rel_tag, "--repo", gh_repo, "--json", "isDraft,assets"],
+                  capture_output=True,
+                  text=True,
+              )
+              if p.returncode != 0:
+                  raise SystemExit(
+                      f"ERROR (half-published state): Immutable tag {repo}:{imm} exists on GHCR, "
+                      f"but GitHub Release {rel_tag} is missing or unreadable: {p.stderr.strip()}"
+                  )
+              data = json.loads(p.stdout)
+              if data.get("isDraft") is True:
+                  raise SystemExit(
+                      f"ERROR (half-published state): Immutable tag {repo}:{imm} exists on GHCR, "
+                      f"but GitHub Release {rel_tag} is still in DRAFT state! Resolve or publish it before skipping."
+                  )
+
           arch_runners = [
               ("amd64", "linux/amd64", "ubuntu-24.04"),
               ("arm64", "linux/arm64", "ubuntu-24.04-arm"),
@@ -122,6 +144,7 @@ jobs:
 
           build_include = []
           series_include = []
+          matched_any_recipe = False
 
           repo_root = Path(".").resolve()
           for recipe_path, recipe in load_all_recipes(repo_root):
@@ -131,11 +154,14 @@ jobs:
                   series_id = f"mysql-{recipe.series}"
                   if stack not in ("all", series_id):
                       continue
+                  matched_any_recipe = True
                   repo = recipe.full_image_repo()
                   imm = recipe.tags.immutable
+                  rel_tag = f"mysql-{imm}"
                   if tag_exists_fail_closed(repo, imm):
                       if skip_existing:
-                          print(f"SKIP existing immutable tag: {repo}:{imm}")
+                          assert_release_published_before_skip(rel_tag, repo, imm)
+                          print(f"SKIP existing published immutable tag: {repo}:{imm} (Release {rel_tag})")
                           continue
                       raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
                   for arch, platform, runner in arch_runners:
@@ -158,6 +184,7 @@ jobs:
                       "variants_csv": "standard",
                       "release_tag": f"mysql-{imm}",
                       "release_title": f"OpenELS MySQL {recipe.series} Compat {imm}",
+                      "base_srpm_release_tag": "",
                       "immutable_map_json": json.dumps({"standard": imm}),
                       "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
                   })
@@ -166,11 +193,14 @@ jobs:
                   series_id = f"nginx-{recipe.series}"
                   if stack not in ("all", series_id):
                       continue
+                  matched_any_recipe = True
                   repo = recipe.full_image_repo()
                   imm = recipe.tags.immutable
+                  rel_tag = f"nginx-{imm}"
                   if tag_exists_fail_closed(repo, imm):
                       if skip_existing:
-                          print(f"SKIP existing immutable tag: {repo}:{imm}")
+                          assert_release_published_before_skip(rel_tag, repo, imm)
+                          print(f"SKIP existing published immutable tag: {repo}:{imm} (Release {rel_tag})")
                           continue
                       raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
                   for arch, platform, runner in arch_runners:
@@ -193,6 +223,7 @@ jobs:
                       "variants_csv": "standard",
                       "release_tag": f"nginx-{imm}",
                       "release_title": f"OpenELS Nginx {recipe.series} Compat {imm}",
+                      "base_srpm_release_tag": "",
                       "immutable_map_json": json.dumps({"standard": imm}),
                       "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
                   })
@@ -201,11 +232,14 @@ jobs:
                   series_id = f"redis-{recipe.series}"
                   if stack not in ("all", series_id):
                       continue
+                  matched_any_recipe = True
                   repo = recipe.full_image_repo()
                   imm = recipe.tags.immutable
+                  rel_tag = f"redis-{imm}"
                   if tag_exists_fail_closed(repo, imm):
                       if skip_existing:
-                          print(f"SKIP existing immutable tag: {repo}:{imm}")
+                          assert_release_published_before_skip(rel_tag, repo, imm)
+                          print(f"SKIP existing published immutable tag: {repo}:{imm} (Release {rel_tag})")
                           continue
                       raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
                   for arch, platform, runner in arch_runners:
@@ -228,6 +262,46 @@ jobs:
                       "variants_csv": "standard",
                       "release_tag": f"redis-{imm}",
                       "release_title": f"OpenELS Redis {recipe.series} Compat (BSD-3) {imm}",
+                      "base_srpm_release_tag": "",
+                      "immutable_map_json": json.dumps({"standard": imm}),
+                      "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
+                  })
+
+              elif isinstance(recipe, PostgresRecipe):
+                  series_id = f"postgres-{recipe.series}"
+                  if stack not in ("all", series_id):
+                      continue
+                  matched_any_recipe = True
+                  repo = recipe.full_image_repo()
+                  imm = recipe.tags.immutable
+                  rel_tag = f"postgres-{imm}"
+                  if tag_exists_fail_closed(repo, imm):
+                      if skip_existing:
+                          assert_release_published_before_skip(rel_tag, repo, imm)
+                          print(f"SKIP existing published immutable tag: {repo}:{imm} (Release {rel_tag})")
+                          continue
+                      raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
+                  for arch, platform, runner in arch_runners:
+                      build_include.append({
+                          "series_id": series_id,
+                          "target": f"{series_id}-standard",
+                          "repo": repo,
+                          "arch": arch,
+                          "platform": platform,
+                          "runner": runner,
+                          "context": "images",
+                          "dockerfile": f"images/postgres/{recipe.series}/Dockerfile",
+                      })
+                  series_include.append({
+                      "series_id": series_id,
+                      "product_type": "postgres",
+                      "series": recipe.series,
+                      "recipe_path": rel_recipe,
+                      "repo": repo,
+                      "variants_csv": "standard",
+                      "release_tag": f"postgres-{imm}",
+                      "release_title": f"OpenELS PostgreSQL {recipe.series} Compat {imm}",
+                      "base_srpm_release_tag": recipe.base_srpm_release_tag(),
                       "immutable_map_json": json.dumps({"standard": imm}),
                       "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
                   })
@@ -236,7 +310,11 @@ jobs:
                   series_id = f"runtime-{recipe.series}"
                   if stack not in ("all", "runtime-all", series_id):
                       continue
+                  matched_any_recipe = True
                   repo = recipe.full_image_repo()
+                  rel_tag = f"runtime-{recipe.upstream.upstream_base_version}-{recipe.upstream.patch_level}"
+                  if recipe.revision > 1:
+                      rel_tag = f"{rel_tag}-r{recipe.revision}"
                   active_variants = []
                   imm_map = {}
                   flt_map = {}
@@ -245,7 +323,8 @@ jobs:
                       flt = recipe.floating_tag(variant)
                       if tag_exists_fail_closed(repo, imm):
                           if skip_existing:
-                              print(f"SKIP existing immutable tag: {repo}:{imm}")
+                              assert_release_published_before_skip(rel_tag, repo, imm)
+                              print(f"SKIP existing published immutable tag: {repo}:{imm} (Release {rel_tag})")
                               continue
                           raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
                       active_variants.append(variant)
@@ -275,9 +354,13 @@ jobs:
                           "variants_csv": ",".join(active_variants),
                           "release_tag": rel_tag,
                           "release_title": f"OpenELS for PHP {recipe.series} ({rel_tag})",
+                          "base_srpm_release_tag": "",
                           "immutable_map_json": json.dumps(imm_map),
                           "floating_map_json": json.dumps(flt_map),
                       })
+
+          if not matched_any_recipe:
+              raise SystemExit(f"ERROR: Stack input {stack!r} did not match any committed OpenELS recipe!")
 
           out = Path(os.environ["GITHUB_OUTPUT"])
           with out.open("a", encoding="utf-8") as fh:
@@ -429,6 +512,16 @@ jobs:
           digests = {}
           per_arch = {}
 
+          expected_digest_files = {
+              f"{series_id}-{v}_{a}.digest" for v in variants for a in ("amd64", "arm64")
+          }
+          actual_digest_files = {p.name for p in Path("digests").glob("*.digest")}
+          if actual_digest_files != expected_digest_files:
+              raise RuntimeError(
+                  f"Unexpected digest artifact set for {series_id}: "
+                  f"expected {sorted(expected_digest_files)}, got {sorted(actual_digest_files)}"
+              )
+
           for v in variants:
               target = f"{series_id}-{v}"
               d_amd = Path(f"digests/{target}_amd64.digest").read_text().strip()
@@ -533,6 +626,44 @@ jobs:
           sudo apt-get install -y --no-install-recommends debian-archive-keyring
           test -f /usr/share/keyrings/debian-archive-keyring.gpg
 
+      - name: Fetch existing deduplicated AlmaLinux base SRPM index (fail-closed read-only)
+        if: matrix.product_type == 'postgres'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_SRPM_TAG: ${{ matrix.base_srpm_release_tag }}
+        run: |
+          set -eu
+          mkdir -p bundle
+          set +e
+          VIEW_OUT="$(gh release view "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets 2>&1)"
+          RC=$?
+          set -e
+          if [ "${RC}" -ne 0 ]; then
+            if printf '%s' "${VIEW_OUT}" | grep -qiE 'release not found|not found|404'; then
+              echo "No existing base SRPM archive release found for ${BASE_SRPM_TAG}; will generate fresh base bundle"
+              rm -f bundle/existing-base-srpm-index.json
+              exit 0
+            fi
+            echo "ERROR (fail-closed): Unable to query base SRPM release ${BASE_SRPM_TAG}: ${VIEW_OUT}" >&2
+            exit 1
+          fi
+          IS_DRAFT="$(printf '%s' "${VIEW_OUT}" | jq -r '.isDraft')"
+          if [ "${IS_DRAFT}" = "true" ]; then
+            echo "ERROR (fail-closed): Base SRPM release ${BASE_SRPM_TAG} is stuck in draft state; resolve before publishing." >&2
+            exit 1
+          fi
+          ASSETS="$(printf '%s' "${VIEW_OUT}" | jq -r '.assets[].name')"
+          if ! printf '%s\n' "${ASSETS}" | grep -Fxq "${BASE_SRPM_TAG}-index.json" || \
+             ! printf '%s\n' "${ASSETS}" | grep -Fxq "${BASE_SRPM_TAG}-copyleft-srpms.tar"; then
+            echo "ERROR (fail-closed): Published base SRPM release ${BASE_SRPM_TAG} is missing required tar/index assets." >&2
+            exit 1
+          fi
+          gh release download "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --pattern "${BASE_SRPM_TAG}-index.json" \
+            --output bundle/existing-base-srpm-index.json
+          test -s bundle/existing-base-srpm-index.json
+          echo "Verified & downloaded existing deduplicated base SRPM index for ${BASE_SRPM_TAG}"
+
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
@@ -561,6 +692,7 @@ jobs:
           SERIES: ${{ matrix.series }}
           RECIPE_PATH: ${{ matrix.recipe_path }}
           REPO: ${{ matrix.repo }}
+          REL_TAG: ${{ matrix.release_tag }}
           VARIANTS_CSV: ${{ matrix.variants_csv }}
           IMMUTABLE_MAP_JSON: ${{ matrix.immutable_map_json }}
         run: |
@@ -586,6 +718,7 @@ jobs:
             LOCAL_TAG="openels-candidate/mysql-compat:${SERIES}"
             docker_pull_retry "${REPO}@${DIG}"
             docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "amd64"
             OPENELS_MYSQL80_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_mysql80_container.py
 
             # Download & GPG-verify Ubuntu GPLv2 corresponding source archives BEFORE signing job (least privilege)
@@ -620,6 +753,7 @@ jobs:
             LOCAL_TAG="openels-candidate/nginx-compat:${SERIES}"
             docker_pull_retry "${REPO}@${DIG}"
             docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "amd64"
             OPENELS_NGINX124_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_nginx_container.py
 
             uv run --project tools openels verify-source \
@@ -653,6 +787,7 @@ jobs:
             LOCAL_TAG="openels-candidate/redis-compat:${SERIES}"
             docker_pull_retry "${REPO}@${DIG}"
             docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "amd64"
             OPENELS_REDIS70_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_redis_container.py
 
             uv run --project tools openels verify-source \
@@ -680,6 +815,57 @@ jobs:
               --image-local-tag "${LOCAL_TAG}" \
               --primary-sha256sums "bundle/artifacts/redis-${SERIES}-sources/SHA256SUMS" \
               --out "bundle/artifacts/redis-${SERIES}.gpl-source-manifest.json"
+          elif [ "${PRODUCT_TYPE}" = "postgres" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            LOCAL_TAG="openels-candidate/postgres-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "amd64"
+            OPENELS_POSTGRES13_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_postgres_container.py
+
+            uv run --project tools openels verify-source \
+              --recipe "${RECIPE_PATH}" \
+              --out-dir "bundle/artifacts/postgres-${SERIES}-sources" \
+              --download \
+              --download-rpms \
+              --require-gpg
+
+            BASE_IMAGE_REF="$(uv run --project tools python -c "from pathlib import Path; from openels.models import load_recipe; r=load_recipe(Path('${RECIPE_PATH}')); print(f'{r.base_image.repository}:{r.base_image.tag}@{r.base_image.digest}')")"
+            docker_pull_retry "${BASE_IMAGE_REF}"
+
+            ARCH_ARGS=(
+              --recipe "${RECIPE_PATH}"
+              --image-local-tag "${LOCAL_TAG}"
+              --app-release-tag "${REL_TAG}"
+              --out-dir "bundle/artifacts/postgres-${SERIES}-srpms"
+            )
+            if [ -f bundle/existing-base-srpm-index.json ]; then
+              ARCH_ARGS+=(--existing-base-index bundle/existing-base-srpm-index.json)
+            fi
+            uv run --project tools openels archive-srpms "${ARCH_ARGS[@]}"
+
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "bundle/artifacts/postgres-${SERIES}.trivy.json" "${LOCAL_TAG}"
+            syft "docker:${LOCAL_TAG}" -o "spdx-json=bundle/artifacts/postgres-${SERIES}.syft.spdx.json"
+            uv run --project tools openels sbom-vex \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --syft-spdx "bundle/artifacts/postgres-${SERIES}.syft.spdx.json" \
+              --watch-report bundle/watch-snapshot.json \
+              --out-spdx "bundle/artifacts/postgres-${SERIES}.spdx.json" \
+              --out-vex "bundle/artifacts/postgres-${SERIES}.openvex.json"
+            uv run --project tools openels gpl-manifest \
+              --repo-root . \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --image-local-tag "${LOCAL_TAG}" \
+              --primary-sha256sums "bundle/artifacts/postgres-${SERIES}-sources/SHA256SUMS" \
+              --srpm-archive-index "bundle/artifacts/postgres-${SERIES}-srpms/srpm-archive-index.json" \
+              --require-complete-archive \
+              --out "bundle/artifacts/postgres-${SERIES}.gpl-source-manifest.json"
           else
             KEY="${SERIES/./_}"
             IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
@@ -688,6 +874,7 @@ jobs:
               LTAG="openels-candidate/els-for-php:${SERIES}-${V}"
               docker_pull_retry "${REPO}@${DIG}"
               docker tag "${REPO}@${DIG}" "${LTAG}"
+              test "$(docker inspect -f '{{.Architecture}}' "${LTAG}")" = "amd64"
               VUP="$(echo "$V" | tr '[:lower:]' '[:upper:]')"
               export "OPENELS_PHP_${KEY}_${VUP}_IMAGE=${LTAG}"
             done
@@ -839,6 +1026,15 @@ jobs:
             OPENELS_REDIS70_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_redis_container.py
             trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
               --format json -o "arm64-reports/redis-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
+          elif [ "${PRODUCT_TYPE}" = "postgres" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            LOCAL_TAG="openels-arm64/postgres-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "arm64"
+            OPENELS_POSTGRES13_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_postgres_container.py
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "arm64-reports/postgres-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
           else
             KEY="${SERIES/./_}"
             IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
@@ -930,6 +1126,8 @@ jobs:
       - name: Validate candidate digests & enforce variant attestation coverage
         id: meta
         env:
+          PRODUCT_TYPE: ${{ matrix.product_type }}
+          SERIES: ${{ matrix.series }}
           VARIANTS_CSV: ${{ matrix.variants_csv }}
         run: |
           set -eu
@@ -945,6 +1143,23 @@ jobs:
             DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
             if ! [[ "${DIG}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "ERROR: Invalid digest for variant '${V}': ${DIG}" >&2
+              exit 1
+            fi
+            if [ "${V}" = "standard" ]; then
+              SPDX_FILE="bundle/artifacts/${PRODUCT_TYPE}-${SERIES}.spdx.json"
+              GPL_FILE="bundle/artifacts/${PRODUCT_TYPE}-${SERIES}.gpl-source-manifest.json"
+            else
+              SPDX_FILE="bundle/artifacts/runtime-${SERIES}-${V}.spdx.json"
+              GPL_FILE="bundle/artifacts/runtime-${SERIES}-${V}.gpl-source-manifest.json"
+            fi
+            test -s "${SPDX_FILE}"
+            test -s "${GPL_FILE}"
+            if ! grep -Fq "${DIG}" "${SPDX_FILE}"; then
+              echo "ERROR: SBOM ${SPDX_FILE} does not reference candidate digest ${DIG}" >&2
+              exit 1
+            fi
+            if [ "$(jq -r '.image_digest' "${GPL_FILE}")" != "${DIG}" ]; then
+              echo "ERROR: GPL manifest ${GPL_FILE} image_digest mismatch against ${DIG}" >&2
               exit 1
             fi
             printf '%s_digest=%s\n' "${V}" "${DIG}" >> "${GITHUB_OUTPUT}"
@@ -1109,6 +1324,7 @@ jobs:
           VARIANTS_CSV: ${{ matrix.variants_csv }}
           REL_TAG: ${{ matrix.release_tag }}
           REL_TITLE: ${{ matrix.release_title }}
+          BASE_SRPM_TAG: ${{ matrix.base_srpm_release_tag }}
           IMMUTABLE_MAP_JSON: ${{ matrix.immutable_map_json }}
           FLOATING_MAP_JSON: ${{ matrix.floating_map_json }}
         run: |
@@ -1205,6 +1421,67 @@ jobs:
               "bundle/artifacts/redis-${SERIES}.arm64.trivy.json"
               bundle/artifacts/redis-${SERIES}-sources/*
             )
+          elif [ "${PRODUCT_TYPE}" = "postgres" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+
+            # Publish or cross-verify deduplicated AlmaLinux base-layer Copyleft SRPM archive release (Option A)
+            BASE_TAR="bundle/artifacts/postgres-${SERIES}-srpms/${BASE_SRPM_TAG}-copyleft-srpms.tar"
+            BASE_IDX="bundle/artifacts/postgres-${SERIES}-srpms/${BASE_SRPM_TAG}-index.json"
+            LOCAL_SRPM_IDX="bundle/artifacts/postgres-${SERIES}-srpms/srpm-archive-index.json"
+            BASE_REL_JSON="$(gh release view "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets 2>/dev/null || true)"
+            if [ -z "${BASE_REL_JSON}" ]; then
+              test -s "${BASE_TAR}"
+              test -s "${BASE_IDX}"
+              BASE_NOTES="bundle/base-srpm-notes.md"
+              printf 'Deduplicated AlmaLinux base-layer Copyleft SRPM archive (`%s`).\n\nShared across OpenELS AlmaLinux-based stacks sharing this exact pinned base image digest (3-year corresponding source archival).\n' "${BASE_SRPM_TAG}" > "${BASE_NOTES}"
+              gh release create "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft \
+                --title "OpenELS Deduplicated Base Copyleft SRPM Archive (${BASE_SRPM_TAG})" \
+                --notes-file "${BASE_NOTES}" \
+                "${BASE_TAR}" "${BASE_IDX}"
+              gh release edit "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+            else
+              if [ "$(printf '%s' "${BASE_REL_JSON}" | jq -r '.isDraft')" = "true" ]; then
+                echo "ERROR: Deduplicated base SRPM release ${BASE_SRPM_TAG} is stuck in draft state; inspect and clean up before publishing." >&2
+                exit 1
+              fi
+              BASE_ASSETS="$(printf '%s' "${BASE_REL_JSON}" | jq -r '.assets[].name')"
+              if ! printf '%s\n' "${BASE_ASSETS}" | grep -Fxq "${BASE_SRPM_TAG}-copyleft-srpms.tar" || \
+                 ! printf '%s\n' "${BASE_ASSETS}" | grep -Fxq "${BASE_SRPM_TAG}-index.json"; then
+                echo "ERROR: Published base SRPM release ${BASE_SRPM_TAG} is missing required tar or index asset!" >&2
+                exit 1
+              fi
+              gh release download "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" \
+                --pattern "${BASE_SRPM_TAG}-index.json" \
+                --output "bundle/published-base-index.json"
+              EXP_DIGEST="$(jq -r '.base_image_digest' "${LOCAL_SRPM_IDX}")"
+              EXP_BSHA="$(jq -r '.base_bundle_sha256' "${LOCAL_SRPM_IDX}")"
+              PUB_DIGEST="$(jq -r '.base_image_digest' bundle/published-base-index.json)"
+              PUB_BSHA="$(jq -r '.base_bundle_sha256' bundle/published-base-index.json)"
+              if [ "${EXP_DIGEST}" != "${PUB_DIGEST}" ] || [ "${EXP_BSHA}" != "${PUB_BSHA}" ]; then
+                echo "ERROR: Published base SRPM release ${BASE_SRPM_TAG} differs from local srpm-archive-index.json (digest ${PUB_DIGEST} vs ${EXP_DIGEST}; sha ${PUB_BSHA} vs ${EXP_BSHA})" >&2
+                exit 1
+              fi
+            fi
+
+            printf -- '- `%s`: `%s@%s`\n\n' "${IMM}" "${REPO}" "${DIG}" >> "${NOTES_FILE}"
+            printf 'Includes GPG-verified AlmaLinux 9 Full-Life PostgreSQL %s source RPM and locked dual-arch binary RPMs, 100%% Copyleft SRPM archival (deduplicated base archive `%s` + incremental Copyleft SRPM bundle), structured SPDX/Fedora `gpl-source-manifest.json`, merged SPDX 2.3 SBOM, Errata+OVAL cross-checked OpenVEX v0.2.0, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs). Built on AlmaLinux 9 OpenSSL 3.5.x (hybrid PQC `X25519MLKEM768` mitigates HNDL; does not claim CNSA 2.0 compliance).\n' "${SERIES}" "${BASE_SRPM_TAG}" >> "${NOTES_FILE}"
+            FILES+=(
+              "bundle/artifacts/postgres-${SERIES}.spdx.json"
+              "bundle/artifacts/postgres-${SERIES}.openvex.json"
+              "bundle/artifacts/postgres-${SERIES}.gpl-source-manifest.json"
+              "bundle/artifacts/postgres-${SERIES}.trivy.json"
+              "bundle/artifacts/postgres-${SERIES}.arm64.trivy.json"
+              "bundle/artifacts/postgres-${SERIES}-srpms/srpm-archive-index.json"
+              "bundle/artifacts/postgres-${SERIES}-sources/SHA256SUMS"
+              bundle/artifacts/postgres-${SERIES}-sources/*.src.rpm
+              bundle/artifacts/postgres-${SERIES}-sources/rpms/x86_64/*.rpm
+              bundle/artifacts/postgres-${SERIES}-sources/rpms/aarch64/*.rpm
+            )
+            INC_TAR="bundle/artifacts/postgres-${SERIES}-srpms/${REL_TAG}-incremental-copyleft-srpms.tar"
+            if [ -f "${INC_TAR}" ]; then
+              FILES+=("${INC_TAR}")
+            fi
           else
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
@@ -1220,12 +1497,6 @@ jobs:
             done
             printf '\nIncludes custom SPDX 2.3 SBOM, recipe-pinned OpenVEX v0.2.0, full-image Multi-Arch GPL/LGPL source manifest, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs). Named "OpenELS for PHP" per PHP License 3.01 Clause 4 ("Foo for PHP").\n' >> "${NOTES_FILE}"
           fi
-
-          # Tight fail-closed check immediately before creating immutable tags & uploading release assets
-          for V in "${VARIANTS[@]}"; do
-            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
-            assert_immutable_tag_absent "${REPO}:${IMM}"
-          done
 
           # Support brand-new Releases, resumable draft recovery, and safe non-clobbering variant backfills
           REL_JSON="$(gh release view "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets 2>/dev/null || true)"
@@ -1248,14 +1519,24 @@ jobs:
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
-              assert_immutable_tag_absent "${REPO}:${IMM}"
-              imagetools_create_retry "${REPO}:${IMM}" "${REPO}@${DIG}"
-              verify_tag_digest "${REPO}:${IMM}" "${DIG}"
+              if [ "${IS_DRAFT}" = "true" ] && docker buildx imagetools inspect "${REPO}:${IMM}" >/dev/null 2>&1; then
+                # Resumable draft recovery: verify existing immutable tag matches this exact candidate digest
+                verify_tag_digest "${REPO}:${IMM}" "${DIG}"
+              else
+                assert_immutable_tag_absent "${REPO}:${IMM}"
+                imagetools_create_retry "${REPO}:${IMM}" "${REPO}@${DIG}"
+                verify_tag_digest "${REPO}:${IMM}" "${DIG}"
+              fi
             done
             if [ "${IS_DRAFT}" = "true" ]; then
               gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
             fi
           else
+            # Brand-new release: enforce strict fail-closed tag absence before creating draft
+            for V in "${VARIANTS[@]}"; do
+              IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
+              assert_immutable_tag_absent "${REPO}:${IMM}"
+            done
             gh release create "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft \
               --title "${REL_TITLE}" \
               --notes-file "${NOTES_FILE}" \

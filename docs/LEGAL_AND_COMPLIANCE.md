@@ -8,7 +8,7 @@
 
 ## 1. Non-Affiliation Disclaimer
 
-OpenELS is an independent community open-source build project. It is **not affiliated with, sponsored by, or endorsed by** Oracle Corporation, Canonical Ltd., Debian Project, Red Hat Inc., AlmaLinux OS Foundation, Percona LLC, The PHP Group, or CloudLinux / TuxCare. All third-party product names and trademarks remain the property of their respective owners and are used strictly for descriptive compatibility reference.
+OpenELS is an independent community open-source build project. It is **not affiliated with, sponsored by, or endorsed by** Oracle Corporation, Canonical Ltd., Debian Project, Red Hat Inc., AlmaLinux OS Foundation, PostgreSQL Global Development Group (PGDG), F5 Inc. / NGINX, Redis Ltd., Percona LLC, The PHP Group, or CloudLinux / TuxCare. All third-party product names and trademarks remain the property of their respective owners and are used strictly for descriptive compatibility reference.
 
 ---
 
@@ -47,11 +47,15 @@ OpenELS fulfills GPLv2 §2(a) and §3 obligations through three mandatory releas
 
 1. **Modified Entrypoint Notice (GPLv2 §2(a))**: `images/mysql/8.0/docker-entrypoint.sh` is derived from `docker-library/mysql` (GPL-2.0-only). Its header explicitly preserves upstream copyright, upstream commit SHA, modification date, and a summary of OpenELS modifications.
 2. **Primary Source Code Archival**: Each GitHub Release archives the exact Ubuntu source package files (`.dsc`, `.orig.tar.gz`, `.debian.tar.xz`) for `mysql-server-8.0`, exact build scripts, Dockerfiles, and patch files, verified by SHA256.
-3. **Full-Image GPL/LGPL Component Manifest & 3-Year Written Offer (GPLv2 §3(b))**:
-   - Each release generates `gpl-source-manifest.json` from the built image's `dpkg-query` database, listing every installed GPL/LGPL Debian/Ubuntu source package, exact version, and the locked `snapshot.ubuntu.com` / `snapshot.debian.org` timestamp from which its verbatim source archive can be retrieved.
-   - Every image embeds `/usr/share/doc/openels/SOURCE-OFFER.txt` containing the written offer valid for **at least 3 years** from the image release date. The verbatim canonical written offer texts embedded into production images are maintained as single sources of truth at:
+3. **Full-Image Copyleft Component Manifest & 3-Year Written Offer (GPLv2 §3(b) / LGPL / Copyleft)**:
+   - For Debian/Ubuntu-based images, each release generates `gpl-source-manifest.json` from the built image's `dpkg-query` database, listing every installed GPL/LGPL Debian/Ubuntu source package, exact version, and the locked `snapshot.ubuntu.com` / `snapshot.debian.org` timestamp from which its verbatim source archive can be retrieved.
+   - For AlmaLinux RPM-based images (`almalinux_rpm`), each release inspects `rpm -qa`, evaluates every `%{LICENSE}` via structured SPDX/Fedora AST parsing, and immutably archives 100% of mandatory Copyleft (`GPL`/`LGPL`/`AGPL`/`MPL`/`GFDL`) SRPMs per §5.1 below (with deduplicated base-layer SRPM releases + per-stack incremental SRPM bundles).
+   - Every image embeds `/usr/share/doc/openels/SOURCE-OFFER.txt` containing the written offer valid for **at least 3 years** from the image release date, plus license copies for all distributed OpenELS Apache-2.0 guard/helper scripts (`/usr/share/doc/openels/LICENSE-APACHE-2.0` where Apache-2.0 scripts are shipped) and upstream entrypoint/runtime notices. The verbatim canonical written offer texts embedded into production images are maintained as single sources of truth at:
      - MySQL Compat images: [`images/mysql/8.0/SOURCE-OFFER.txt`](../images/mysql/8.0/SOURCE-OFFER.txt)
      - OpenELS for PHP images: [`images/runtime-php/common/SOURCE-OFFER.txt`](../images/runtime-php/common/SOURCE-OFFER.txt)
+     - Nginx Compat images: [`images/nginx/1.24/SOURCE-OFFER.txt`](../images/nginx/1.24/SOURCE-OFFER.txt)
+     - Redis Compat images: [`images/redis/7.0/SOURCE-OFFER.txt`](../images/redis/7.0/SOURCE-OFFER.txt)
+     - PostgreSQL Compat images: [`images/postgres/13/SOURCE-OFFER.txt`](../images/postgres/13/SOURCE-OFFER.txt)
 
 ---
 
@@ -69,7 +73,7 @@ All new stacks introduced under [`docs/PHASE2_4_MULTI_ELS_PLAN.md`](./PHASE2_4_M
 | **MySQL 5.7** *(Percona public source)* | `GPL-2.0-only` | `docker-library/mysql` (`GPL-2.0-only`, GPLv2 §2(a) modified header) + `openels-guard.sh` | `ghcr.io/open-els/mysql-compat:5.7` (no Oracle/Percona endorsement or logo; full source + Boost 1.59 archive) |
 
 ### 5.1 Full-Image RPM Copyleft SRPM Archival Obligation (`almalinux_rpm`)
-- Even when an application binary carries a permissive license (`MIT`, `BSD`, `PSF-2.0`, `PostgreSQL`), the container rootfs distributes Copyleft (`GPL`/`LGPL`/`AGPL`) OS packages from AlmaLinux/Debian/Ubuntu.
+- Even when an application binary carries a permissive license (`MIT`, `BSD`, `PSF-2.0`, `PostgreSQL`), the container rootfs distributes Copyleft (`GPL`/`LGPL`/`AGPL`/`MPL`/`GFDL`) OS packages from AlmaLinux/Debian/Ubuntu.
 - Because AlmaLinux `repo.almalinux.org` supersedes intermediate errata NVRAs and `vault.almalinux.org` only freezes final minor snapshots, **every `almalinux_rpm` release must immutably archive 100% of installed Copyleft packages' exact `.src.rpm` files** (deduplicated by `base_image_digest`) with verified SHA-256 checksums, rather than relying on mutable upstream repository URLs.
 - Copyleft detection must parse RPM `%{LICENSE}` via a structured SPDX/Fedora license expression parser (never naive substring matching), and Gate G5 must assert that every Copyleft package listed in `gpl-source-manifest.json` maps to an archived SRPM SHA-256.
 

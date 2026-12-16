@@ -10,12 +10,15 @@ from urllib.parse import quote
 
 from openels.models import (
     DIGEST_RE,
+    SHA256_HEX_RE,
     MysqlRecipe,
     NginxRecipe,
+    PostgresRecipe,
     Recipe,
     RedisRecipe,
     RuntimePhpRecipe,
 )
+from openels.rpm_utils import evaluate_rpm_license
 
 SPDX_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9.-]+")
 
@@ -136,6 +139,24 @@ def merge_custom_spdx(
                     "comment": comment,
                 }
             )
+    elif isinstance(recipe, PostgresRecipe):
+        annotations = merged.setdefault("annotations", [])
+        comment = (
+            f"OpenELS PostgreSQL {recipe.series} Compat ({image_ref}@{image_digest}) "
+            f"packaging {recipe.upstream.provider} "
+            f"{recipe.upstream.source_name}={recipe.upstream.package_evr} "
+            f"(AlmaLinux {recipe.base_image.el_minor}, glibc={recipe.base_image.glibc_version}, "
+            f"openssl={recipe.base_image.openssl_series}.x)"
+        )
+        if not any(a.get("comment") == comment for a in annotations):
+            annotations.append(
+                {
+                    "annotationDate": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "annotationType": "OTHER",
+                    "annotator": "Organization: OpenELS (https://openels.org)",
+                    "comment": comment,
+                }
+            )
 
     return merged
 
@@ -194,6 +215,14 @@ def generate_openvex(
             {"distro": f"debian-{recipe.upstream.suite}"},
         )
         upstream_ref = recipe.upstream.security_tracker_url
+        doc_tag = recipe.tags.immutable
+    elif isinstance(recipe, PostgresRecipe):
+        subcomponent = _build_purl(
+            f"pkg:rpm/almalinux/{recipe.upstream.source_name}",
+            recipe.upstream.package_evr,
+            {"distro": f"almalinux-{recipe.base_image.el_major}"},
+        )
+        upstream_ref = recipe.upstream.errata_feed_url
         doc_tag = recipe.tags.immutable
     else:
         subcomponent = _build_purl(
@@ -448,4 +477,250 @@ def build_gpl_source_manifest(
         },
         "primary_source_archives": primary_sources,
         "gpl_lgpl_source_packages": source_entries,
+    }
+
+
+@dataclass(frozen=True)
+class InstalledRpmPackage:
+    name: str
+    evr: str
+    arch: str
+    sourcerpm: str
+    license_expr: str
+    requires_copyleft: bool
+    contains_any_copyleft: bool
+    copyleft_atoms: tuple[str, ...]
+    license_parse_error: str | None = None
+
+
+_CONTAINER_RPM_INSPECT_CMD = (
+    "rpm -qa --qf '%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\t%{LICENSE}\\n' | sort"
+)
+
+
+def parse_rpm_inspection_tsv(tsv_text: str) -> list[InstalledRpmPackage]:
+    """Parse rpm -qa TSV output and evaluate every %{LICENSE} via structured SPDX/Fedora AST parser."""
+    rows: list[InstalledRpmPackage] = []
+    for lineno, raw_line in enumerate(tsv_text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) != 5:
+            raise ValueError(
+                f"Malformed rpm inspection TSV at line {lineno}: expected 5 tab-separated fields, "
+                f"got {len(parts)}: {raw_line!r}"
+            )
+        name, evr, arch, srpm, lic_expr = (p.strip() for p in parts)
+        if not name or not evr:
+            raise ValueError(f"Empty package name or EVR in rpm TSV at line {lineno}: {raw_line!r}")
+        if srpm == "(none)" or name == "gpg-pubkey":
+            # RPM database GPG pubkey pseudo-entry (no binary payload or SRPM)
+            continue
+        lic_eval = evaluate_rpm_license(lic_expr)
+        rows.append(
+            InstalledRpmPackage(
+                name=name,
+                evr=evr,
+                arch=arch,
+                sourcerpm=srpm,
+                license_expr=lic_expr,
+                requires_copyleft=lic_eval.requires_copyleft,
+                contains_any_copyleft=lic_eval.contains_any_copyleft,
+                copyleft_atoms=lic_eval.copyleft_atoms,
+                license_parse_error=lic_eval.parse_error,
+            )
+        )
+    return rows
+
+
+def inspect_image_rpm_packages(local_image_tag: str) -> list[InstalledRpmPackage]:
+    """Inspect all installed RPMs inside an OCI container image (read-only, network-isolated)."""
+    proc = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--read-only",
+            "--entrypoint",
+            "/bin/sh",
+            local_image_tag,
+            "-c",
+            _CONTAINER_RPM_INSPECT_CMD,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return parse_rpm_inspection_tsv(proc.stdout)
+
+
+def build_rpm_copyleft_source_manifest(
+    *,
+    recipe: PostgresRecipe,
+    recipe_rel_path: str,
+    image_ref: str,
+    image_digest: str,
+    packages: list[InstalledRpmPackage],
+    srpm_archive_index: dict[str, Any] | None = None,
+    primary_source_sha256s: dict[str, str] | None = None,
+    require_complete_archive: bool = False,
+) -> dict[str, Any]:
+    """Generate full-image RPM Copyleft SRPM manifest & enforce Gate G5 100% archive mapping."""
+    if not DIGEST_RE.match(image_digest):
+        raise ValueError(f"image_digest must match sha256:<64hex>, got: {image_digest!r}")
+
+    now = datetime.now(timezone.utc)
+    offer_years = max(3, recipe.licensing.written_offer_years)
+    valid_until = (now + timedelta(days=365 * offer_years + 1)).strftime("%Y-%m-%d")
+    sha_map = primary_source_sha256s or {}
+
+    archive_by_srpm: dict[str, dict[str, Any]] = {}
+    if srpm_archive_index is not None:
+        if srpm_archive_index.get("base_image_digest") != recipe.base_image.digest:
+            raise ValueError(
+                f"SRPM archive index base_image_digest mismatch: "
+                f"{srpm_archive_index.get('base_image_digest')!r} != {recipe.base_image.digest!r}"
+            )
+        for item in srpm_archive_index.get("srpms", []):
+            archive_by_srpm[item["filename"]] = item
+
+    copyleft_grouped: dict[str, list[InstalledRpmPackage]] = {}
+    dual_or_exempt_grouped: dict[str, list[InstalledRpmPackage]] = {}
+    for pkg in packages:
+        if pkg.requires_copyleft:
+            copyleft_grouped.setdefault(pkg.sourcerpm, []).append(pkg)
+        elif pkg.contains_any_copyleft:
+            dual_or_exempt_grouped.setdefault(pkg.sourcerpm, []).append(pkg)
+
+    # Remove any SRPM from dual_or_exempt if another subpackage from the same SRPM requires copyleft
+    for srpm in list(dual_or_exempt_grouped):
+        if srpm in copyleft_grouped:
+            del dual_or_exempt_grouped[srpm]
+
+    base_bundle_sha = ""
+    inc_bundle_sha = ""
+    base_reused = False
+    if srpm_archive_index is not None:
+        base_bundle_sha = str(srpm_archive_index.get("base_bundle_sha256") or "")
+        inc_bundle_sha = str(srpm_archive_index.get("incremental_bundle_sha256") or "")
+        base_reused = srpm_archive_index.get("base_bundle_reused") is True
+
+    source_entries: list[dict[str, Any]] = []
+    missing_archive: list[str] = []
+    for srpm, bins in sorted(copyleft_grouped.items()):
+        arch_info = archive_by_srpm.get(srpm)
+        effectively_archived = False
+        archive_gap_reason: str | None = None
+        if arch_info is None:
+            archive_gap_reason = "missing from srpm-archive-index.json"
+        else:
+            srpm_sha = str(arch_info.get("sha256") or "")
+            layer = str(arch_info.get("layer") or "")
+            bundled = arch_info.get("downloaded_and_bundled") is True
+            if not SHA256_HEX_RE.match(srpm_sha):
+                archive_gap_reason = "invalid or missing SRPM sha256"
+            elif layer == "base":
+                if not bundled:
+                    archive_gap_reason = "base SRPM was not downloaded_and_bundled=True"
+                elif not SHA256_HEX_RE.match(base_bundle_sha):
+                    archive_gap_reason = "missing or invalid base_bundle_sha256"
+                else:
+                    effectively_archived = True
+            elif layer == "incremental":
+                if not bundled:
+                    archive_gap_reason = "incremental SRPM was not downloaded_and_bundled=True"
+                elif not SHA256_HEX_RE.match(inc_bundle_sha):
+                    archive_gap_reason = "missing or invalid incremental_bundle_sha256"
+                else:
+                    effectively_archived = True
+            else:
+                archive_gap_reason = f"invalid archive layer {layer!r}"
+
+        if not effectively_archived:
+            missing_archive.append(f"{srpm} ({archive_gap_reason})")
+
+        entry: dict[str, Any] = {
+            "sourcerpm": srpm,
+            "binary_packages": sorted({f"{b.name}-{b.evr}.{b.arch}" for b in bins}),
+            "license_expressions": sorted({b.license_expr for b in bins}),
+            "copyleft_atoms": sorted({a for b in bins for a in b.copyleft_atoms}),
+            "license_parse_warnings": sorted(
+                {b.license_parse_error for b in bins if b.license_parse_error}
+            ),
+            "archived": effectively_archived,
+        }
+        if archive_gap_reason:
+            entry["archive_gap_reason"] = archive_gap_reason
+        if arch_info is not None:
+            entry["sha256"] = arch_info.get("sha256")
+            entry["size_bytes"] = arch_info.get("size_bytes")
+            entry["repo_id"] = arch_info.get("repo_id")
+            entry["layer"] = arch_info.get("layer")
+            entry["downloaded_and_bundled"] = arch_info.get("downloaded_and_bundled") is True
+            entry["archive_release_tag"] = arch_info.get("archive_release_tag")
+            entry["archive_asset_name"] = arch_info.get("archive_asset_name")
+            entry["upstream_url"] = arch_info.get("upstream_url")
+        source_entries.append(entry)
+
+    if require_complete_archive and missing_archive:
+        raise RuntimeError(
+            f"Gate G5 failure: {len(missing_archive)} installed Copyleft SRPM(s) lack a verified "
+            f"bundled archive entry with valid bundle SHA-256: {missing_archive}"
+        )
+
+    dual_exempt_entries = [
+        {
+            "sourcerpm": srpm,
+            "binary_packages": sorted({f"{b.name}-{b.evr}.{b.arch}" for b in bins}),
+            "license_expressions": sorted({b.license_expr for b in bins}),
+            "note": "Disjunctive OR expression includes a non-copyleft branch elected under SPDX/Fedora semantics.",
+        }
+        for srpm, bins in sorted(dual_or_exempt_grouped.items())
+    ]
+
+    primary_srpm_entry = recipe.upstream.primary_srpm.model_dump()
+    if recipe.upstream.primary_srpm.filename in sha_map:
+        primary_srpm_entry["verified_download_sha256"] = sha_map[recipe.upstream.primary_srpm.filename]
+
+    return {
+        "schema_version": 2,
+        "package_manager": "rpm",
+        "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "image_ref": image_ref,
+        "image_digest": image_digest,
+        "recipe": recipe_rel_path,
+        "base_image": recipe.base_image.model_dump(),
+        "total_rpm_packages_inspected": len(packages),
+        "gpl_lgpl_source_package_count": len(source_entries),
+        "copyleft_srpms_archived_count": len(source_entries) - len(missing_archive),
+        "copyleft_srpms_missing_archive_count": len(missing_archive),
+        "gate_g5_complete_archive_enforced": require_complete_archive,
+        "deduplicated_base_srpm_release_tag": recipe.base_srpm_release_tag(),
+        "srpm_archive_summary": (
+            {
+                "base_release_tag": srpm_archive_index.get("base_release_tag"),
+                "base_bundle_name": srpm_archive_index.get("base_bundle_name"),
+                "base_bundle_sha256": srpm_archive_index.get("base_bundle_sha256"),
+                "base_bundle_reused": srpm_archive_index.get("base_bundle_reused"),
+                "app_release_tag": srpm_archive_index.get("app_release_tag"),
+                "incremental_bundle_name": srpm_archive_index.get("incremental_bundle_name"),
+                "incremental_bundle_sha256": srpm_archive_index.get("incremental_bundle_sha256"),
+            }
+            if srpm_archive_index is not None
+            else None
+        ),
+        "written_offer": {
+            "gpl_section": "GPLv2 Section 3(b) / LGPL / Copyleft Corresponding Source",
+            "valid_years": offer_years,
+            "valid_until": valid_until,
+            "embedded_in_image_path": "/usr/share/doc/openels/SOURCE-OFFER.txt",
+            "request_channel": f"https://github.com/{recipe.org}/openels/issues",
+        },
+        "primary_source_archives": [primary_srpm_entry],
+        "locked_binary_rpms": [r.model_dump() for r in recipe.upstream.locked_rpms],
+        "gpl_lgpl_source_packages": source_entries,
+        "dual_licensed_permissive_elected_packages": dual_exempt_entries,
     }

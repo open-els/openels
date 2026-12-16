@@ -12,14 +12,25 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
+from openels.rpm_utils import (
+    RPM_MODULE_REL_RE,
+    extract_rpm_upstream_version,
+    split_rpm_evr,
+)
+
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 SNAPSHOT_RE = re.compile(r"^\d{8}T\d{6}Z$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+GPG_FPR_RE = re.compile(r"^[0-9A-F]{40}$")
 YEAR_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PATCH_LEVEL_RE = re.compile(r"^sec\d{8}$")
 SERIES_RE = re.compile(r"^\d+\.\d+$")
+MAJOR_SERIES_RE = re.compile(r"^\d+$")
+EL_MINOR_RE = re.compile(r"^\d+\.\d+$")
+MODULE_STREAM_RE = re.compile(r"^[a-z0-9_-]+:[a-z0-9._-]+$")
+ALSA_ID_STRICT_RE = re.compile(r"^ALSA-\d{4}:\d+$")
 SAFE_REPO_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 BASE_IMAGE_REPO_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{1,127}$")
 SAFE_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
@@ -28,6 +39,7 @@ SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$")
 SAFE_PKG_VER_RE = re.compile(r"^[0-9][0-9A-Za-z.+:~-]{1,80}$")
 SAFE_SINGLE_LINE_TEXT_RE = re.compile(r'^[^\r\n"\\`]+$')
 UPSTREAM_BASE_VER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[A-Za-z0-9._-]{0,32})?$")
+UPSTREAM_MAJOR_MINOR_VER_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?(?:[A-Za-z0-9._-]{0,32})?$")
 GITHUB_REPO_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PATCH_REL_PATH_RE = re.compile(r"^\d+\.\d+/[A-Za-z0-9._+-]+\.patch$")
 PERMISSION_REL_PATH_RE = re.compile(r"^docs/permissions/[A-Za-z0-9._-]+\.(txt|md|pdf|asc)$")
@@ -55,10 +67,14 @@ ALLOWED_DEBIAN_SOURCE_HOSTS = frozenset(
 )
 ALLOWED_DEBIAN_TRACKER_HOSTS = frozenset({"security-tracker.debian.org"})
 ALLOWED_CHANGELOG_HOSTS = frozenset({"changelogs.ubuntu.com"})
+ALLOWED_ALMALINUX_REPO_HOSTS = frozenset({"repo.almalinux.org", "vault.almalinux.org"})
+ALLOWED_ALMALINUX_ERRATA_HOSTS = frozenset({"errata.almalinux.org"})
+ALLOWED_ALMALINUX_OVAL_HOSTS = frozenset({"repo.almalinux.org", "security.almalinux.org"})
 ALLOWED_BASE_IMAGE_REPOS = frozenset(
     {
         "docker.io/library/ubuntu",
         "docker.io/library/debian",
+        "docker.io/library/almalinux",
     }
 )
 UBUNTU_TAG_TO_CODENAME: dict[str, str] = {
@@ -71,6 +87,18 @@ DEBIAN_TAG_TO_CODENAME: dict[str, str] = {
     "bookworm-slim": "bookworm",
     "trixie": "trixie",
     "trixie-slim": "trixie",
+}
+ALMALINUX_TAG_TO_MAJOR: dict[str, int] = {
+    "8": 8,
+    "8-minimal": 8,
+    "9": 9,
+    "9-minimal": 9,
+    "10": 10,
+    "10-minimal": 10,
+}
+OCI_PLATFORM_TO_RPM_ARCH: dict[str, str] = {
+    "linux/amd64": "x86_64",
+    "linux/arm64": "aarch64",
 }
 
 
@@ -998,8 +1026,396 @@ class RedisRecipe(StrictModel):
         return f"ghcr.io/{self.org}/{self.image_repo}"
 
 
+class AlmalinuxBaseImageSpec(StrictModel):
+    repository: Literal["docker.io/library/almalinux"]
+    tag: str = Field(..., min_length=1)
+    digest: str
+    el_major: Literal[8, 9, 10]
+    el_minor: str
+    glibc_version: str
+    openssl_series: str
+    gpg_key_url: str
+    gpg_key_fingerprint: str
+
+    @field_validator("tag")
+    @classmethod
+    def validate_tag(cls, v: str) -> str:
+        if not SAFE_TAG_RE.match(v) or v not in ALMALINUX_TAG_TO_MAJOR:
+            raise ValueError(
+                f"Invalid AlmaLinux base_image.tag {v!r}; expected one of {sorted(ALMALINUX_TAG_TO_MAJOR)}"
+            )
+        return v
+
+    @field_validator("digest")
+    @classmethod
+    def validate_digest(cls, v: str) -> str:
+        if not DIGEST_RE.match(v):
+            raise ValueError(f"base_image.digest must be a pinned sha256 digest, got: {v!r}")
+        return v
+
+    @field_validator("el_minor", "glibc_version", "openssl_series")
+    @classmethod
+    def validate_major_minor(cls, v: str) -> str:
+        if not EL_MINOR_RE.match(v):
+            raise ValueError(f"Expected MAJOR.MINOR version string, got: {v!r}")
+        return v
+
+    @field_validator("gpg_key_url")
+    @classmethod
+    def validate_gpg_key_url(cls, v: str) -> str:
+        return validate_strict_https_url(v, ALLOWED_ALMALINUX_REPO_HOSTS, "base_image.gpg_key_url")
+
+    @field_validator("gpg_key_fingerprint")
+    @classmethod
+    def validate_gpg_fpr(cls, v: str) -> str:
+        norm = v.strip().upper()
+        if not GPG_FPR_RE.match(norm):
+            raise ValueError(
+                f"base_image.gpg_key_fingerprint must be 40-char uppercase hex, got: {v!r}"
+            )
+        return norm
+
+    @model_validator(mode="after")
+    def validate_el_consistency(self) -> AlmalinuxBaseImageSpec:
+        expected_major = ALMALINUX_TAG_TO_MAJOR[self.tag]
+        if expected_major != self.el_major:
+            raise ValueError(
+                f"base_image.tag {self.tag!r} maps to EL {expected_major}, "
+                f"which conflicts with el_major={self.el_major}"
+            )
+        if not self.el_minor.startswith(f"{self.el_major}."):
+            raise ValueError(
+                f"base_image.el_minor ({self.el_minor!r}) must match el_major={self.el_major}"
+            )
+        return self
+
+
+class AlmalinuxLockedRpmRef(StrictModel):
+    name: str
+    evr: str
+    arch: Literal["x86_64", "aarch64", "noarch"]
+    repo_id: Literal["baseos", "appstream"]
+    filename: str
+    sha256: str
+    srpm: str
+    koji_build_id: int | None = Field(default=None, ge=1)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        if not SAFE_IDENTIFIER_RE.match(v):
+            raise ValueError(f"Invalid RPM package name: {v!r}")
+        return v
+
+    @field_validator("evr")
+    @classmethod
+    def validate_evr(cls, v: str) -> str:
+        split_rpm_evr(v)
+        return v
+
+    @field_validator("filename")
+    @classmethod
+    def validate_filename(cls, v: str) -> str:
+        if (
+            not SAFE_FILENAME_RE.match(v)
+            or "/" in v
+            or "\\" in v
+            or ".." in v
+            or not v.endswith(".rpm")
+            or v.endswith(".src.rpm")
+        ):
+            raise ValueError(f"Invalid binary RPM filename: {v!r}")
+        return v
+
+    @field_validator("srpm")
+    @classmethod
+    def validate_srpm(cls, v: str) -> str:
+        if (
+            not SAFE_FILENAME_RE.match(v)
+            or "/" in v
+            or "\\" in v
+            or ".." in v
+            or not v.endswith(".src.rpm")
+        ):
+            raise ValueError(f"Invalid SRPM filename: {v!r}")
+        return v
+
+    @field_validator("sha256")
+    @classmethod
+    def validate_sha256(cls, v: str) -> str:
+        if not SHA256_HEX_RE.match(v):
+            raise ValueError(f"locked_rpms.sha256 must be 64-char hex, got: {v!r}")
+        return v
+
+
+class AlmalinuxSrpmRef(StrictModel):
+    filename: str
+    repo_id: Literal["baseos", "appstream"]
+    url: str
+    sha256: str
+
+    @field_validator("filename")
+    @classmethod
+    def validate_filename(cls, v: str) -> str:
+        if (
+            not SAFE_FILENAME_RE.match(v)
+            or "/" in v
+            or "\\" in v
+            or ".." in v
+            or not v.endswith(".src.rpm")
+        ):
+            raise ValueError(f"Invalid SRPM filename: {v!r}")
+        return v
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, v: str) -> str:
+        return validate_strict_https_url(v, ALLOWED_ALMALINUX_REPO_HOSTS, "primary_srpm.url")
+
+    @field_validator("sha256")
+    @classmethod
+    def validate_sha256(cls, v: str) -> str:
+        if not SHA256_HEX_RE.match(v):
+            raise ValueError(f"primary_srpm.sha256 must be 64-char hex, got: {v!r}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_basename(self) -> AlmalinuxSrpmRef:
+        url_basename = PurePosixPath(urlparse(self.url).path).name
+        if url_basename != self.filename:
+            raise ValueError(
+                f"primary_srpm.filename ({self.filename!r}) must match URL basename ({url_basename!r})"
+            )
+        return self
+
+
+class AlmalinuxRpmUpstreamSpec(StrictModel):
+    provider: str = Field(..., min_length=3)
+    maintenance_tier: Literal["tier1_enterprise_lts"]
+    maintenance_note: str = Field(..., min_length=3)
+    support_until: str
+    source_name: str
+    repo_ids: list[Literal["baseos", "appstream"]] = Field(..., min_length=1)
+    module_stream: str | None = None
+    package_evr: str
+    upstream_base_version: str
+    eol_baseline_evr: str
+    errata_feed_url: str
+    oval_url: str
+    locked_rpms: list[AlmalinuxLockedRpmRef] = Field(..., min_length=1)
+    primary_srpm: AlmalinuxSrpmRef
+    recent_alsas: list[str] = Field(default_factory=list)
+    post_eol_cve_count: int = Field(..., ge=0)
+
+    @field_validator("provider", "maintenance_note")
+    @classmethod
+    def validate_free_text(cls, v: str) -> str:
+        return _validate_single_line_text(v, "upstream text field")
+
+    @field_validator("source_name")
+    @classmethod
+    def validate_source_name(cls, v: str) -> str:
+        if not SAFE_IDENTIFIER_RE.match(v):
+            raise ValueError(f"Invalid upstream source_name: {v!r}")
+        return v
+
+    @field_validator("repo_ids")
+    @classmethod
+    def validate_unique_repo_ids(
+        cls, v: list[Literal["baseos", "appstream"]]
+    ) -> list[Literal["baseos", "appstream"]]:
+        _validate_unique_list(list(v), "repo_ids")
+        return v
+
+    @field_validator("module_stream")
+    @classmethod
+    def validate_module_stream(cls, v: str | None) -> str | None:
+        if v is not None and not MODULE_STREAM_RE.match(v):
+            raise ValueError(f"Invalid module_stream (expected '<name>:<stream>'): {v!r}")
+        return v
+
+    @field_validator("package_evr", "eol_baseline_evr")
+    @classmethod
+    def validate_evr(cls, v: str) -> str:
+        split_rpm_evr(v)
+        return v
+
+    @field_validator("upstream_base_version")
+    @classmethod
+    def validate_base_ver(cls, v: str) -> str:
+        if not UPSTREAM_MAJOR_MINOR_VER_RE.match(v):
+            raise ValueError(f"Invalid upstream_base_version: {v!r}")
+        return v
+
+    @field_validator("support_until")
+    @classmethod
+    def validate_support_until(cls, v: str) -> str:
+        if not YEAR_MONTH_RE.match(v):
+            raise ValueError(f"support_until must be YYYY-MM, got: {v!r}")
+        return v
+
+    @field_validator("errata_feed_url")
+    @classmethod
+    def validate_errata_url(cls, v: str) -> str:
+        return validate_strict_https_url(v, ALLOWED_ALMALINUX_ERRATA_HOSTS, "errata_feed_url")
+
+    @field_validator("oval_url")
+    @classmethod
+    def validate_oval_url(cls, v: str) -> str:
+        return validate_strict_https_url(v, ALLOWED_ALMALINUX_OVAL_HOSTS, "oval_url")
+
+    @field_validator("recent_alsas")
+    @classmethod
+    def validate_alsas(cls, alsas: list[str]) -> list[str]:
+        _validate_unique_list(alsas, "recent_alsas")
+        for aid in alsas:
+            if not ALSA_ID_STRICT_RE.match(aid):
+                raise ValueError(f"Invalid ALSA identifier: {aid!r}")
+        return alsas
+
+    @model_validator(mode="after")
+    def validate_rpm_lock_invariants(self) -> AlmalinuxRpmUpstreamSpec:
+        seen_pairs: set[tuple[str, str]] = set()
+        for rpm_ref in self.locked_rpms:
+            pair = (rpm_ref.name, rpm_ref.arch)
+            if pair in seen_pairs:
+                raise ValueError(f"Duplicate locked_rpms entry for {pair!r}")
+            seen_pairs.add(pair)
+            if rpm_ref.repo_id not in self.repo_ids:
+                raise ValueError(
+                    f"locked_rpms {rpm_ref.filename!r} repo_id {rpm_ref.repo_id!r} not in repo_ids {self.repo_ids!r}"
+                )
+            _, _, rel = split_rpm_evr(rpm_ref.evr)
+            is_mod = bool(RPM_MODULE_REL_RE.search(rel))
+            if self.module_stream is None and is_mod:
+                raise ValueError(
+                    f"Non-modular recipe (module_stream=None) cannot lock modular RPM {rpm_ref.filename!r}"
+                )
+            if self.module_stream is not None and not is_mod:
+                raise ValueError(
+                    f"Modular recipe ({self.module_stream!r}) cannot lock non-modular RPM {rpm_ref.filename!r}"
+                )
+        pkg_up = extract_rpm_upstream_version(self.package_evr)
+        if pkg_up != self.upstream_base_version:
+            raise ValueError(
+                f"upstream.package_evr ({self.package_evr!r}) upstream version {pkg_up!r} "
+                f"does not match upstream_base_version ({self.upstream_base_version!r})"
+            )
+        return self
+
+
+class PostgresLicensingSpec(StrictModel):
+    primary_license: Literal["PostgreSQL"]
+    entrypoint_upstream: str
+    entrypoint_commit: str
+    entrypoint_license: Literal["MIT"]
+    written_offer_years: int = Field(..., ge=3)
+
+    @field_validator("entrypoint_upstream")
+    @classmethod
+    def validate_entrypoint_upstream(cls, v: str) -> str:
+        v = v.rstrip("/")
+        if not GITHUB_REPO_URL_RE.match(v):
+            raise ValueError(f"entrypoint_upstream must be a GitHub repo HTTPS URL, got: {v!r}")
+        return v
+
+    @field_validator("entrypoint_commit")
+    @classmethod
+    def validate_commit(cls, v: str) -> str:
+        if not COMMIT_RE.match(v):
+            raise ValueError(f"entrypoint_commit must be a 40-char git SHA, got: {v!r}")
+        return v
+
+
+class PostgresRecipe(StrictModel):
+    schema_version: Literal[1]
+    product_type: Literal["postgres"]
+    series: str
+    org: str
+    image_repo: str
+    revision: int = Field(..., ge=1)
+    architectures: list[Literal["linux/amd64", "linux/arm64"]] = Field(..., min_length=1)
+    variants: list[Literal["standard"]] = Field(..., min_length=1)
+    base_image: AlmalinuxBaseImageSpec
+    upstream: AlmalinuxRpmUpstreamSpec
+    licensing: PostgresLicensingSpec
+    tags: MysqlTagsSpec
+
+    @field_validator("series")
+    @classmethod
+    def validate_series(cls, v: str) -> str:
+        if not MAJOR_SERIES_RE.match(v):
+            raise ValueError(f"PostgreSQL series must be a major integer (e.g. '13'), got: {v!r}")
+        return v
+
+    @field_validator("org", "image_repo")
+    @classmethod
+    def validate_repo(cls, v: str) -> str:
+        if not SAFE_REPO_RE.match(v):
+            raise ValueError(f"Invalid org/image_repo name: {v!r}")
+        return v
+
+    @field_validator("architectures")
+    @classmethod
+    def validate_unique_arches(
+        cls, v: list[Literal["linux/amd64", "linux/arm64"]]
+    ) -> list[Literal["linux/amd64", "linux/arm64"]]:
+        _validate_unique_list(list(v), "architectures")
+        return v
+
+    @field_validator("variants")
+    @classmethod
+    def validate_unique_variants(cls, v: list[Literal["standard"]]) -> list[Literal["standard"]]:
+        _validate_unique_list(list(v), "variants")
+        return v
+
+    @model_validator(mode="after")
+    def validate_postgres_invariants(self) -> PostgresRecipe:
+        if not self.upstream.upstream_base_version.startswith(f"{self.series}."):
+            raise ValueError(
+                f"upstream.upstream_base_version ({self.upstream.upstream_base_version!r}) "
+                f"must belong to PostgreSQL major series {self.series!r}"
+            )
+        required_pg_pkgs = (
+            "postgresql",
+            "postgresql-server",
+            "postgresql-contrib",
+            "postgresql-private-libs",
+        )
+        required_arches = [OCI_PLATFORM_TO_RPM_ARCH[a] for a in self.architectures]
+        by_pair = {(r.name, r.arch): r for r in self.upstream.locked_rpms}
+        for arch in required_arches:
+            for pkg in required_pg_pkgs:
+                ref = by_pair.get((pkg, arch))
+                if ref is None:
+                    raise ValueError(
+                        f"PostgresRecipe locked_rpms missing required package ({pkg!r}, {arch!r})"
+                    )
+                if ref.evr != self.upstream.package_evr:
+                    raise ValueError(
+                        f"locked_rpms {ref.filename!r} EVR {ref.evr!r} != package_evr {self.upstream.package_evr!r}"
+                    )
+                if ref.srpm != self.upstream.primary_srpm.filename:
+                    raise ValueError(
+                        f"locked_rpms {ref.filename!r} srpm {ref.srpm!r} != primary_srpm {self.upstream.primary_srpm.filename!r}"
+                    )
+        expected_suffix = f"-r{self.revision}"
+        if not self.tags.immutable.endswith(expected_suffix):
+            raise ValueError(
+                f"tags.immutable ({self.tags.immutable!r}) must end with {expected_suffix!r}"
+            )
+        return self
+
+    def full_image_repo(self) -> str:
+        return f"ghcr.io/{self.org}/{self.image_repo}"
+
+    def base_srpm_release_tag(self) -> str:
+        short_digest = self.base_image.digest.removeprefix("sha256:")[:12]
+        return f"srpms-almalinux{self.base_image.el_major}-{short_digest}"
+
+
 Recipe = Annotated[
-    Union[MysqlRecipe, RuntimePhpRecipe, NginxRecipe, RedisRecipe],
+    Union[MysqlRecipe, RuntimePhpRecipe, NginxRecipe, RedisRecipe, PostgresRecipe],
     Field(discriminator="product_type"),
 ]
 RECIPE_ADAPTER: TypeAdapter[Recipe] = TypeAdapter(Recipe)
@@ -1016,11 +1432,36 @@ def _sha256_file_local(path: Path) -> str:
 def validate_repo_references(repo_root: Path, recipe: Recipe) -> None:
     """Verify repository-local file references (guard, legal notices, patches & PHP Clause 4)."""
     resolved_root = repo_root.resolve()
-    if isinstance(recipe, (NginxRecipe, RedisRecipe)):
+    if isinstance(recipe, (NginxRecipe, RedisRecipe, PostgresRecipe)):
         guard_file = (resolved_root / "images" / "common" / "openels-guard.sh").resolve()
         if not guard_file.is_file() or guard_file.stat().st_size == 0:
             raise FileNotFoundError(
                 f"Missing shared container guard library required by {recipe.product_type}: {guard_file}"
+            )
+    if isinstance(recipe, PostgresRecipe):
+        pg_dir = (resolved_root / "images" / "postgres" / recipe.series).resolve()
+        required_files = (
+            resolved_root / "images" / "common" / "LICENSE-APACHE-2.0",
+            pg_dir / "docker-entrypoint.sh",
+            pg_dir / "openels-stamp-pgdata",
+            pg_dir / "SOURCE-OFFER.txt",
+            pg_dir / "LICENSE.POSTGRESQL",
+            pg_dir / "DOCKER-POSTGRES-LICENSE",
+            pg_dir / "DOCKER-POSTGRES-AUTHORS",
+        )
+        for doc in required_files:
+            if not doc.is_file() or doc.stat().st_size == 0:
+                raise FileNotFoundError(f"Missing or empty PostgreSQL artifact/legal document: {doc}")
+        offer_text = (pg_dir / "SOURCE-OFFER.txt").read_text(encoding="utf-8")
+        if f"{recipe.licensing.written_offer_years}-Year Written Offer" not in offer_text:
+            raise ValueError(
+                f"{pg_dir / 'SOURCE-OFFER.txt'} must document the "
+                f"{recipe.licensing.written_offer_years}-Year Written Offer"
+            )
+        if recipe.licensing.primary_license not in offer_text:
+            raise ValueError(
+                f"{pg_dir / 'SOURCE-OFFER.txt'} must reference primary license "
+                f"{recipe.licensing.primary_license!r}"
             )
     if isinstance(recipe, NginxRecipe):
         nginx_dir = (resolved_root / "images" / "nginx" / recipe.series).resolve()
