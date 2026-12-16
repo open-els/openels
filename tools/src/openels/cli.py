@@ -9,6 +9,8 @@ from openels.models import (
     DIGEST_RE,
     SHA256_HEX_RE,
     MysqlRecipe,
+    NginxRecipe,
+    RedisRecipe,
     RuntimePhpRecipe,
     atomic_write_text,
     load_all_recipes,
@@ -23,7 +25,7 @@ from openels.sbom_vex import (
     merge_custom_spdx,
     parse_dpkg_inspection_tsv,
 )
-from openels.verify_source import verify_mysql_sources
+from openels.verify_source import verify_debian_sources, verify_mysql_sources
 from openels.watch import (
     BaseWatchReport,
     WatchReport,
@@ -168,6 +170,36 @@ def _cmd_sbom_vex(args: argparse.Namespace) -> int:
                     verified_fixed_ids.update(m.verified_fixed_cves)
                     not_affected_ids.update(m.not_affected_cves)
                     advisory_details.update(m.canonical_cve_cross_check)
+        elif isinstance(recipe, NginxRecipe):
+            for n in wdata.nginx:
+                if n.series == recipe.series:
+                    matched = True
+                    if (
+                        n.current_version != recipe.upstream.package_version
+                        or n.evaluated_version != recipe.upstream.package_version
+                    ):
+                        raise ValueError(
+                            f"Refusing OpenVEX generation for nginx/{recipe.series}: watch report "
+                            f"evaluated_version={n.evaluated_version!r} does not match recipe "
+                            f"package_version={recipe.upstream.package_version!r}."
+                        )
+                    vuln_ids.extend(n.post_eol_cves)
+                    verified_fixed_ids.update(n.verified_fixed_cves)
+                    not_affected_ids.update(n.not_affected_cves)
+                    advisory_details.update(n.canonical_cve_cross_check)
+        elif isinstance(recipe, RedisRecipe):
+            for r in wdata.redis:
+                if r.series == recipe.series:
+                    matched = True
+                    if (
+                        r.current_version != recipe.upstream.package_version
+                        or r.evaluated_version != recipe.upstream.package_version
+                    ):
+                        raise ValueError(
+                            f"Refusing OpenVEX generation for redis/{recipe.series}: watch report "
+                            f"evaluated_version={r.evaluated_version!r} does not match recipe "
+                            f"package_version={recipe.upstream.package_version!r}."
+                        )
         elif isinstance(recipe, RuntimePhpRecipe):
             for p in wdata.runtime_php:
                 if p.series == recipe.series:
@@ -270,16 +302,23 @@ def _cmd_gpl_manifest(args: argparse.Namespace) -> int:
 
 def _cmd_verify_source(args: argparse.Namespace) -> int:
     recipe = load_recipe(Path(args.recipe))
-    if not isinstance(recipe, MysqlRecipe):
+    if isinstance(recipe, (MysqlRecipe, NginxRecipe)):
+        results = verify_mysql_sources(
+            recipe=recipe,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            download=args.download,
+            ubuntu_keyring=Path(args.ubuntu_keyring) if args.ubuntu_keyring else None,
+            require_gpg=args.require_gpg,
+        )
+    elif isinstance(recipe, RedisRecipe):
+        results = verify_debian_sources(
+            recipe=recipe,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            download=args.download,
+        )
+    else:
         print(f"Skipping Debian/Ubuntu .dsc archive check for {recipe.product_type} (git-pinned upstream).")
         return 0
-    results = verify_mysql_sources(
-        recipe=recipe,
-        out_dir=Path(args.out_dir) if args.out_dir else None,
-        download=args.download,
-        ubuntu_keyring=Path(args.ubuntu_keyring) if args.ubuntu_keyring else None,
-        require_gpg=args.require_gpg,
-    )
     for fname, info in sorted(results.items()):
         print(f"VERIFIED  {fname}  {info}")
     return 0
@@ -303,7 +342,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_watch = sub.add_parser("watch", help="Query upstream security feeds (read-only).")
     p_watch.add_argument("--repo-root", default=".", help="Path to OpenELS repository root.")
-    p_watch.add_argument("--target", choices=["all", "mysql", "runtime-php"], default="all")
+    p_watch.add_argument(
+        "--target", choices=["all", "mysql", "runtime-php", "nginx", "redis"], default="all"
+    )
     p_watch.add_argument(
         "--cross-check-limit",
         type=int,

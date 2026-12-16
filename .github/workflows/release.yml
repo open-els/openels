@@ -11,10 +11,13 @@ on:
         options:
           - all
           - mysql-8.0
+          - nginx-1.24
+          - redis-7.0
           - runtime-all
           - runtime-7.4
           - runtime-8.0
           - runtime-8.1
+          - runtime-8.2
       skip_existing_immutable:
         description: "Skip variants whose immutable tag already exists on GHCR (safe backfill without overwriting)"
         required: false
@@ -91,7 +94,7 @@ jobs:
           uv run --project tools python - <<'PY'
           import json, os, subprocess
           from pathlib import Path
-          from openels.models import MysqlRecipe, RuntimePhpRecipe, load_all_recipes
+          from openels.models import MysqlRecipe, NginxRecipe, RedisRecipe, RuntimePhpRecipe, load_all_recipes
 
           stack = os.environ["INPUT_STACK"]
           skip_existing = os.environ.get("SKIP_EXISTING", "true").lower() == "true"
@@ -155,6 +158,76 @@ jobs:
                       "variants_csv": "standard",
                       "release_tag": f"mysql-{imm}",
                       "release_title": f"OpenELS MySQL {recipe.series} Compat {imm}",
+                      "immutable_map_json": json.dumps({"standard": imm}),
+                      "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
+                  })
+
+              elif isinstance(recipe, NginxRecipe):
+                  series_id = f"nginx-{recipe.series}"
+                  if stack not in ("all", series_id):
+                      continue
+                  repo = recipe.full_image_repo()
+                  imm = recipe.tags.immutable
+                  if tag_exists_fail_closed(repo, imm):
+                      if skip_existing:
+                          print(f"SKIP existing immutable tag: {repo}:{imm}")
+                          continue
+                      raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
+                  for arch, platform, runner in arch_runners:
+                      build_include.append({
+                          "series_id": series_id,
+                          "target": f"{series_id}-standard",
+                          "repo": repo,
+                          "arch": arch,
+                          "platform": platform,
+                          "runner": runner,
+                          "context": "images",
+                          "dockerfile": f"images/nginx/{recipe.series}/Dockerfile",
+                      })
+                  series_include.append({
+                      "series_id": series_id,
+                      "product_type": "nginx",
+                      "series": recipe.series,
+                      "recipe_path": rel_recipe,
+                      "repo": repo,
+                      "variants_csv": "standard",
+                      "release_tag": f"nginx-{imm}",
+                      "release_title": f"OpenELS Nginx {recipe.series} Compat {imm}",
+                      "immutable_map_json": json.dumps({"standard": imm}),
+                      "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
+                  })
+
+              elif isinstance(recipe, RedisRecipe):
+                  series_id = f"redis-{recipe.series}"
+                  if stack not in ("all", series_id):
+                      continue
+                  repo = recipe.full_image_repo()
+                  imm = recipe.tags.immutable
+                  if tag_exists_fail_closed(repo, imm):
+                      if skip_existing:
+                          print(f"SKIP existing immutable tag: {repo}:{imm}")
+                          continue
+                      raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
+                  for arch, platform, runner in arch_runners:
+                      build_include.append({
+                          "series_id": series_id,
+                          "target": f"{series_id}-standard",
+                          "repo": repo,
+                          "arch": arch,
+                          "platform": platform,
+                          "runner": runner,
+                          "context": "images",
+                          "dockerfile": f"images/redis/{recipe.series}/Dockerfile",
+                      })
+                  series_include.append({
+                      "series_id": series_id,
+                      "product_type": "redis",
+                      "series": recipe.series,
+                      "recipe_path": rel_recipe,
+                      "repo": repo,
+                      "variants_csv": "standard",
+                      "release_tag": f"redis-{imm}",
+                      "release_title": f"OpenELS Redis {recipe.series} Compat (BSD-3) {imm}",
                       "immutable_map_json": json.dumps({"standard": imm}),
                       "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
                   })
@@ -484,6 +557,71 @@ jobs:
               --image-local-tag "${LOCAL_TAG}" \
               --primary-sha256sums "bundle/artifacts/mysql-${SERIES}-gpl-sources/SHA256SUMS" \
               --out "bundle/artifacts/mysql-${SERIES}.gpl-source-manifest.json"
+          elif [ "${PRODUCT_TYPE}" = "nginx" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            LOCAL_TAG="openels-candidate/nginx-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            OPENELS_NGINX124_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_nginx_container.py
+
+            uv run --project tools openels verify-source \
+              --recipe "${RECIPE_PATH}" \
+              --out-dir "bundle/artifacts/nginx-${SERIES}-sources" \
+              --download \
+              --require-gpg
+
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "bundle/artifacts/nginx-${SERIES}.trivy.json" "${LOCAL_TAG}"
+            syft "docker:${LOCAL_TAG}" -o "spdx-json=bundle/artifacts/nginx-${SERIES}.syft.spdx.json"
+            uv run --project tools openels sbom-vex \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --syft-spdx "bundle/artifacts/nginx-${SERIES}.syft.spdx.json" \
+              --watch-report bundle/watch-snapshot.json \
+              --out-spdx "bundle/artifacts/nginx-${SERIES}.spdx.json" \
+              --out-vex "bundle/artifacts/nginx-${SERIES}.openvex.json"
+            uv run --project tools openels gpl-manifest \
+              --repo-root . \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --image-local-tag "${LOCAL_TAG}" \
+              --primary-sha256sums "bundle/artifacts/nginx-${SERIES}-sources/SHA256SUMS" \
+              --out "bundle/artifacts/nginx-${SERIES}.gpl-source-manifest.json"
+          elif [ "${PRODUCT_TYPE}" = "redis" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            LOCAL_TAG="openels-candidate/redis-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            OPENELS_REDIS70_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_redis_container.py
+
+            uv run --project tools openels verify-source \
+              --recipe "${RECIPE_PATH}" \
+              --out-dir "bundle/artifacts/redis-${SERIES}-sources" \
+              --download
+
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "bundle/artifacts/redis-${SERIES}.trivy.json" "${LOCAL_TAG}"
+            syft "docker:${LOCAL_TAG}" -o "spdx-json=bundle/artifacts/redis-${SERIES}.syft.spdx.json"
+            uv run --project tools openels sbom-vex \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --syft-spdx "bundle/artifacts/redis-${SERIES}.syft.spdx.json" \
+              --watch-report bundle/watch-snapshot.json \
+              --out-spdx "bundle/artifacts/redis-${SERIES}.spdx.json" \
+              --out-vex "bundle/artifacts/redis-${SERIES}.openvex.json"
+            uv run --project tools openels gpl-manifest \
+              --repo-root . \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --image-local-tag "${LOCAL_TAG}" \
+              --primary-sha256sums "bundle/artifacts/redis-${SERIES}-sources/SHA256SUMS" \
+              --out "bundle/artifacts/redis-${SERIES}.gpl-source-manifest.json"
           else
             KEY="${SERIES/./_}"
             IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
@@ -625,6 +763,24 @@ jobs:
             OPENELS_MYSQL80_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_mysql80_container.py
             trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
               --format json -o "arm64-reports/mysql-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
+          elif [ "${PRODUCT_TYPE}" = "nginx" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            LOCAL_TAG="openels-arm64/nginx-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "arm64"
+            OPENELS_NGINX124_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_nginx_container.py
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "arm64-reports/nginx-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
+          elif [ "${PRODUCT_TYPE}" = "redis" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            LOCAL_TAG="openels-arm64/redis-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "arm64"
+            OPENELS_REDIS70_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_redis_container.py
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "arm64-reports/redis-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
           else
             KEY="${SERIES/./_}"
             IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
@@ -743,7 +899,7 @@ jobs:
               "${REF}"
           done
 
-      - name: Attest SLSA Build Provenance (standard / MySQL)
+      - name: Attest SLSA Build Provenance (standard)
         if: steps.meta.outputs.standard_digest != ''
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
@@ -751,13 +907,13 @@ jobs:
           subject-digest: ${{ steps.meta.outputs.standard_digest }}
           push-to-registry: true
 
-      - name: Attest Merged SPDX SBOM (standard / MySQL)
+      - name: Attest Merged SPDX SBOM (standard)
         if: steps.meta.outputs.standard_digest != ''
         uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2
         with:
           subject-name: ${{ matrix.repo }}
           subject-digest: ${{ steps.meta.outputs.standard_digest }}
-          sbom-path: bundle/artifacts/mysql-${{ matrix.series }}.spdx.json
+          sbom-path: bundle/artifacts/${{ matrix.product_type }}-${{ matrix.series }}.spdx.json
           push-to-registry: true
 
       - name: Attest SLSA Build Provenance (cli)
@@ -926,6 +1082,32 @@ jobs:
               "bundle/artifacts/mysql-${SERIES}.trivy.json"
               "bundle/artifacts/mysql-${SERIES}.arm64.trivy.json"
               bundle/artifacts/mysql-${SERIES}-gpl-sources/*
+            )
+          elif [ "${PRODUCT_TYPE}" = "nginx" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            printf -- '- `%s`: `%s@%s`\n\n' "${IMM}" "${REPO}" "${DIG}" >> "${NOTES_FILE}"
+            printf 'Includes GPG-verified Ubuntu `noble/main` source archives (BSD-2-Clause), full-image Multi-Arch GPL/LGPL source manifest, merged SPDX 2.3 SBOM, recipe-pinned OpenVEX v0.2.0, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs). Note: built on Ubuntu OpenSSL 3.0.x (non-PQC); terminate public PQC-sensitive TLS behind an OpenSSL 3.5+ edge.\n' >> "${NOTES_FILE}"
+            FILES+=(
+              "bundle/artifacts/nginx-${SERIES}.spdx.json"
+              "bundle/artifacts/nginx-${SERIES}.openvex.json"
+              "bundle/artifacts/nginx-${SERIES}.gpl-source-manifest.json"
+              "bundle/artifacts/nginx-${SERIES}.trivy.json"
+              "bundle/artifacts/nginx-${SERIES}.arm64.trivy.json"
+              bundle/artifacts/nginx-${SERIES}-sources/*
+            )
+          elif [ "${PRODUCT_TYPE}" = "redis" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            printf -- '- `%s`: `%s@%s`\n\n' "${IMM}" "${REPO}" "${DIG}" >> "${NOTES_FILE}"
+            printf 'Includes SHA-256 and `.dsc`-verified Debian 12 LTS (`bookworm-security`, community best-effort tier) BSD-3-Clause source archives, full-image Multi-Arch GPL/LGPL source manifest, merged SPDX 2.3 SBOM, recipe-pinned OpenVEX v0.2.0, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs).\n' >> "${NOTES_FILE}"
+            FILES+=(
+              "bundle/artifacts/redis-${SERIES}.spdx.json"
+              "bundle/artifacts/redis-${SERIES}.openvex.json"
+              "bundle/artifacts/redis-${SERIES}.gpl-source-manifest.json"
+              "bundle/artifacts/redis-${SERIES}.trivy.json"
+              "bundle/artifacts/redis-${SERIES}.arm64.trivy.json"
+              bundle/artifacts/redis-${SERIES}-sources/*
             )
           else
             for V in "${VARIANTS[@]}"; do

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "product_type": "redis",
+  "series": "7.0",
+  "recipe": "recipes/redis/7.0.yaml",
+  "repository": "ghcr.io/open-els/redis-compat",
+  "architectures": [
+    "linux/amd64",
+    "linux/arm64"
+  ],
+  "tags": {
+    "immutable": "7.0.15-deb12u10-r1",
+    "floating": [
+      "7.0",
+      "7.0-bookworm"
+    ]
+  },
+  "base_image": {
+    "repository": "docker.io/library/debian",
+    "tag": "bookworm-slim",
+    "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "apt_snapshot": "20261215T120000Z"
+  },
+  "upstream": {
+    "provider": "Debian 12 LTS (bookworm-security)",
+    "maintenance_note": "Debian 12 LTS community best-effort security maintenance through 2028-06 for pre-RSALv2 BSD-3-Clause Redis 7.0; not Redis Ltd. official support.",
+    "lts_support_tier": "best_effort",
+    "support_until": "2028-06",
+    "source_name": "redis",
+    "suite": "bookworm-security",
+    "component": "main",
+    "package_version": "5:7.0.15-1~deb12u10",
+    "upstream_base_version": "7.0.15",
+    "security_tracker_url": "https://security-tracker.debian.org/tracker/source-package/redis",
+    "recent_dlas": [
+      "DLA-4025-1",
+      "DLA-4162-1",
+      "DLA-4240-1",
+      "DLA-4325-1",
+      "DLA-4682-1",
+      "DLA-4722-1",
+      "DLA-4794-1"
+    ]
+  },
+  "known_limitations": [
+    "Debian 12 LTS is community best-effort maintenance (~230 packages through 2028-06) monitored continuously against debian-security-support; not equivalent to commercial vendor SLA. For a 2032-05 enterprise LTS horizon, see planned Stage 2B Redis 6.2 (AlmaLinux 9 Full-Life) or Valkey."
+  ],
+  "licensing": {
+    "primary_license": "BSD-3-Clause",
+    "entrypoint_upstream": "https://github.com/docker-library/redis",
+    "entrypoint_commit": "6a0352007d6aee0155b1c026203a873268707611",
+    "written_offer_years": 3
+  },
+  "disclaimer": "Independent community build of BSD-3-Clause Redis 7.0; not affiliated with or endorsed by Redis Ltd. or the Debian Project."
+}

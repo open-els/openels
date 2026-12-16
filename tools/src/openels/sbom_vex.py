@@ -8,14 +8,19 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
-from openels.models import DIGEST_RE, MysqlRecipe, RuntimePhpRecipe
+from openels.models import (
+    DIGEST_RE,
+    MysqlRecipe,
+    NginxRecipe,
+    Recipe,
+    RedisRecipe,
+    RuntimePhpRecipe,
+)
 
 SPDX_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9.-]+")
 
 
-def _validate_variant_for_recipe(
-    recipe: MysqlRecipe | RuntimePhpRecipe, variant: str | None
-) -> str | None:
+def _validate_variant_for_recipe(recipe: Recipe, variant: str | None) -> str | None:
     if variant is None:
         return None
     if variant not in recipe.variants:
@@ -42,7 +47,7 @@ def _build_purl(base_type_and_name: str, version: str, qualifiers: dict[str, str
 
 def merge_custom_spdx(
     syft_spdx: dict[str, Any],
-    recipe: MysqlRecipe | RuntimePhpRecipe,
+    recipe: Recipe,
     image_ref: str,
     image_digest: str,
     variant: str | None = None,
@@ -113,11 +118,11 @@ def merge_custom_spdx(
             )
         if spdx_id not in doc_describes:
             doc_describes.append(spdx_id)
-    elif isinstance(recipe, MysqlRecipe):
+    elif isinstance(recipe, (MysqlRecipe, NginxRecipe, RedisRecipe)):
         # Record OpenELS provenance annotation on the SPDX document (idempotent)
         annotations = merged.setdefault("annotations", [])
         comment = (
-            f"OpenELS MySQL {recipe.series} Compat ({image_ref}@{image_digest}) "
+            f"OpenELS {recipe.product_type} {recipe.series} Compat ({image_ref}@{image_digest}) "
             f"packaging {recipe.upstream.provider} "
             f"{recipe.upstream.source_name}={recipe.upstream.package_version} "
             f"(snapshot={recipe.base_image.apt_snapshot})"
@@ -136,7 +141,7 @@ def merge_custom_spdx(
 
 
 def generate_openvex(
-    recipe: MysqlRecipe | RuntimePhpRecipe,
+    recipe: Recipe,
     image_ref: str,
     image_digest: str,
     vuln_ids: list[str],
@@ -182,6 +187,14 @@ def generate_openvex(
         )
         upstream_ref = f"{recipe.upstream.repository}/commit/{recipe.upstream.commit}"
         doc_tag = recipe.immutable_tag(variant or recipe.variants[0])
+    elif isinstance(recipe, RedisRecipe):
+        subcomponent = _build_purl(
+            f"pkg:deb/debian/{recipe.upstream.source_name}",
+            recipe.upstream.package_version,
+            {"distro": f"debian-{recipe.upstream.suite}"},
+        )
+        upstream_ref = recipe.upstream.security_tracker_url
+        doc_tag = recipe.tags.immutable
     else:
         subcomponent = _build_purl(
             f"pkg:deb/ubuntu/{recipe.upstream.source_name}",
@@ -354,10 +367,10 @@ def inspect_image_dpkg_packages(local_image_tag: str) -> list[InstalledDebPackag
     return parse_dpkg_inspection_tsv(proc.stdout)
 
 
-def _snapshot_pool_hints(recipe: MysqlRecipe | RuntimePhpRecipe, source_pkg: str) -> list[str]:
+def _snapshot_pool_hints(recipe: Recipe, source_pkg: str) -> list[str]:
     prefix = source_pkg[:4] if source_pkg.startswith("lib") else source_pkg[:1]
     snap = recipe.base_image.apt_snapshot
-    if isinstance(recipe, MysqlRecipe):
+    if isinstance(recipe, (MysqlRecipe, NginxRecipe)):
         return [f"https://snapshot.ubuntu.com/ubuntu/{snap}/pool/main/{prefix}/{source_pkg}/"]
     return [
         f"https://snapshot.debian.org/archive/debian/{snap}/pool/main/{prefix}/{source_pkg}/",
@@ -366,7 +379,7 @@ def _snapshot_pool_hints(recipe: MysqlRecipe | RuntimePhpRecipe, source_pkg: str
 
 
 def build_gpl_source_manifest(
-    recipe: MysqlRecipe | RuntimePhpRecipe,
+    recipe: Recipe,
     recipe_rel_path: str,
     image_ref: str,
     image_digest: str,
@@ -403,7 +416,7 @@ def build_gpl_source_manifest(
         )
 
     primary_sources: list[dict[str, str]] = []
-    if isinstance(recipe, MysqlRecipe):
+    if isinstance(recipe, (MysqlRecipe, NginxRecipe, RedisRecipe)):
         for sf in recipe.upstream.source_files:
             entry = sf.model_dump()
             if sf.filename in sha_map:

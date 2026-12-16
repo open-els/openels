@@ -1,0 +1,31 @@
+OpenELS Corresponding Source Code Written Offer (GPLv2 Section 3(b) / LGPL)
+==========================================================================
+
+This OpenELS container image packages Debian 12 LTS security-maintained
+BSD-3-Clause redis 7.0 together with standard Debian base system packages,
+some of which are licensed under the GNU General Public License (GPL) or
+Lesser General Public License (LGPL).
+
+1. Primary Source Archives:
+   The exact Debian redis source package files (.dsc, .orig.tar.gz,
+   .debian.tar.xz) pinned by SHA-256, rendered Dockerfile, entrypoint scripts,
+   and SHA256SUMS are archived directly on the corresponding GitHub Release at:
+     https://github.com/open-els/openels/releases
+
+2. Full-Image GPL/LGPL Base System Manifest:
+   A complete machine-readable manifest (gpl-source-manifest.json) listing every
+   installed GPL/LGPL package in this image, its exact source version, and its
+   locked snapshot.debian.org timestamp is published alongside the GitHub Release.
+
+3. 3-Year Written Offer:
+   Valid for at least three (3) years from the publication date of this image,
+   OpenELS will provide to any third party, for a charge no more than the cost of
+   physically performing source distribution, a complete machine-readable copy of
+   the corresponding source code for all GPL/LGPL binaries included in this image.
+   To request corresponding source code, open a source-request issue at:
+     https://github.com/open-els/openels/issues
+
+Non-Affiliation & Upstream Support Tier Notice:
+   OpenELS is an independent community project and is not affiliated with,
+   sponsored by, or endorsed by Redis Ltd. or the Debian Project.
+   Debian 12 LTS provides community best-effort security updates through 2028-06.

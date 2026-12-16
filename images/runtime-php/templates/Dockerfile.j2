@@ -29,7 +29,7 @@ ENV APACHE_ENVVARS=$APACHE_CONFDIR/envvars
 {% endif %}
 
 LABEL org.opencontainers.image.title="OpenELS for PHP {{ recipe.series }} ({{ variant }})" \
-      org.opencontainers.image.description="Independent community security-patched build (OpenELS for PHP {{ recipe.series }}) from remicollet/php-src-security ({{ recipe.upstream.branch }}), drop-in compatible with official {{ recipe.series }}-{{ variant }} container interfaces. Not affiliated with or endorsed by The PHP Group." \
+      org.opencontainers.image.description="Independent community security-patched build (OpenELS for PHP {{ recipe.series }}) from {{ recipe.upstream.provider }} ({{ recipe.upstream.branch }}), drop-in compatible with official {{ recipe.series }}-{{ variant }} container interfaces. Not affiliated with or endorsed by The PHP Group." \
       org.opencontainers.image.url="https://openels.org" \
       org.opencontainers.image.source="https://github.com/{{ recipe.org }}/openels" \
       org.opencontainers.image.version="{{ immutable_tag }}" \

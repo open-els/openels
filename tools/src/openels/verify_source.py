@@ -12,7 +12,14 @@ from urllib.parse import urlparse
 
 import httpx
 
-from openels.models import ALLOWED_UBUNTU_SOURCE_HOSTS, MysqlRecipe, atomic_write_text
+from openels.models import (
+    ALLOWED_DEBIAN_SOURCE_HOSTS,
+    ALLOWED_UBUNTU_SOURCE_HOSTS,
+    MysqlRecipe,
+    NginxRecipe,
+    RedisRecipe,
+    atomic_write_text,
+)
 
 DSC_SHA256_LINE_RE = re.compile(r"^\s+([0-9a-f]{64})\s+(\d+)\s+(\S+)\s*$")
 DEFAULT_UBUNTU_KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
@@ -95,19 +102,22 @@ def parse_sources_index_checksums(
     )
 
 
-def _assert_allowed_response_url(resp: httpx.Response) -> None:
+def _assert_allowed_response_url(
+    resp: httpx.Response,
+    allowed_hosts: frozenset[str] = ALLOWED_UBUNTU_SOURCE_HOSTS,
+) -> None:
     """Re-verify scheme and host after any HTTP redirect so redirects cannot escape the allowlist."""
     final_url = resp.url
-    if final_url.scheme != "https" or final_url.host not in ALLOWED_UBUNTU_SOURCE_HOSTS:
+    if final_url.scheme != "https" or final_url.host not in allowed_hosts:
         raise ValueError(
             f"Disallowed redirect target URL rejected: {str(final_url)!r} "
-            f"(allowed hosts: {sorted(ALLOWED_UBUNTU_SOURCE_HOSTS)})"
+            f"(allowed hosts: {sorted(allowed_hosts)})"
         )
 
 
 def _verify_ubuntu_inrelease_chain(
     client: httpx.Client,
-    recipe: MysqlRecipe,
+    recipe: MysqlRecipe | NginxRecipe,
     ubuntu_keyring: Path,
 ) -> dict[str, tuple[str, int]]:
     """Anchor source archive checksums to Ubuntu's GPG-signed InRelease -> Sources.xz chain."""
@@ -158,12 +168,17 @@ def _verify_ubuntu_inrelease_chain(
     )
 
 
-def _safe_dest_path(out_dir: Path, filename: str, url: str) -> Path:
+def _safe_dest_path(
+    out_dir: Path,
+    filename: str,
+    url: str,
+    allowed_hosts: frozenset[str] = ALLOWED_UBUNTU_SOURCE_HOSTS,
+) -> Path:
     resolved_out = out_dir.resolve()
     if "/" in filename or "\\" in filename or ".." in filename:
         raise ValueError(f"Unsafe filename rejected (path traversal): {filename!r}")
     parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_UBUNTU_SOURCE_HOSTS:
+    if parsed.scheme != "https" or parsed.hostname not in allowed_hosts:
         raise ValueError(f"Disallowed source URL host: {url!r}")
     url_basename = PurePosixPath(parsed.path).name
     if url_basename != filename:
@@ -175,7 +190,7 @@ def _safe_dest_path(out_dir: Path, filename: str, url: str) -> Path:
 
 
 def verify_mysql_sources(
-    recipe: MysqlRecipe,
+    recipe: MysqlRecipe | NginxRecipe,
     out_dir: Path | None = None,
     download: bool = False,
     ubuntu_keyring: Path | None = None,
@@ -302,6 +317,87 @@ def verify_mysql_sources(
                         )
 
             # Only promote verified temporary files into final paths once all checks succeed
+            for _, (tmp_path, dest) in staged_files.items():
+                os.replace(tmp_path, dest)
+
+            sums_lines = [f"{results[name]}  {name}" for name in sorted(results)]
+            atomic_write_text(out_dir / "SHA256SUMS", "\n".join(sums_lines) + "\n")
+            return results
+        except Exception:
+            for _, (tmp_path, _) in staged_files.items():
+                tmp_path.unlink(missing_ok=True)
+            raise
+
+
+def verify_debian_sources(
+    recipe: RedisRecipe,
+    out_dir: Path | None = None,
+    download: bool = False,
+) -> dict[str, str]:
+    """Verify reachability (HEAD) or download + SHA-256 verify Debian LTS source archives."""
+    results: dict[str, str] = {}
+    with httpx.Client(timeout=60.0, follow_redirects=True) as client:
+        if not download:
+            for sf in recipe.upstream.source_files:
+                r = client.head(sf.url)
+                _assert_allowed_response_url(r, ALLOWED_DEBIAN_SOURCE_HOSTS)
+                r.raise_for_status()
+                results[sf.filename] = (
+                    f"HTTP {r.status_code} ({r.headers.get('content-length', 'unknown')} bytes)"
+                )
+            return results
+
+        if out_dir is None:
+            raise ValueError("out_dir is required when download=True")
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        staged_files: dict[str, tuple[Path, Path]] = {}
+        try:
+            for sf in recipe.upstream.source_files:
+                dest = _safe_dest_path(out_dir, sf.filename, sf.url, ALLOWED_DEBIAN_SOURCE_HOSTS)
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".{sf.filename}.", suffix=".part", dir=str(dest.parent)
+                )
+                tmp_path = Path(tmp_name)
+                staged_files[sf.filename] = (tmp_path, dest)
+                with client.stream("GET", sf.url) as resp:
+                    _assert_allowed_response_url(resp, ALLOWED_DEBIAN_SOURCE_HOSTS)
+                    resp.raise_for_status()
+                    with os.fdopen(fd, "wb") as f:
+                        for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                            f.write(chunk)
+                        f.flush()
+                        os.fsync(f.fileno())
+                os.chmod(tmp_path, 0o644)
+                actual_sha = sha256_file(tmp_path)
+                if actual_sha != sf.sha256:
+                    raise RuntimeError(
+                        f"Pinned Debian source SHA256 mismatch for {sf.filename}: "
+                        f"expected {sf.sha256}, got {actual_sha}"
+                    )
+                results[sf.filename] = actual_sha
+
+            dsc_entries = [(name, pair[0]) for name, pair in staged_files.items() if name.endswith(".dsc")]
+            if len(dsc_entries) != 1:
+                raise RuntimeError(f"Expected exactly 1 .dsc file, found {len(dsc_entries)}")
+            dsc_name, dsc_tmp_path = dsc_entries[0]
+            dsc_text = dsc_tmp_path.read_text(encoding="utf-8", errors="replace")
+            dsc_meta = parse_dsc_metadata(dsc_text)
+            if dsc_meta.get("Source") != recipe.upstream.source_name:
+                raise RuntimeError(
+                    f".dsc Source mismatch: expected {recipe.upstream.source_name!r}, got {dsc_meta.get('Source')!r}"
+                )
+            if dsc_meta.get("Version") != recipe.upstream.package_version:
+                raise RuntimeError(
+                    f".dsc Version mismatch: expected {recipe.upstream.package_version!r}, got {dsc_meta.get('Version')!r}"
+                )
+            dsc_checksums = parse_dsc_sha256_checksums(dsc_text)
+            for fname, (expected_sha, expected_size) in dsc_checksums.items():
+                if fname not in staged_files:
+                    raise RuntimeError(f"Missing file listed in .dsc: {fname}")
+                if results[fname] != expected_sha or staged_files[fname][0].stat().st_size != expected_size:
+                    raise RuntimeError(f".dsc checksum mismatch for {fname}")
+
             for _, (tmp_path, dest) in staged_files.items():
                 os.replace(tmp_path, dest)
 

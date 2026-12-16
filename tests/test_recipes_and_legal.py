@@ -16,7 +16,10 @@ from pydantic import ValidationError
 from openels.cli import build_parser
 from openels.models import (
     RECIPE_ADAPTER,
+    DebianSourceFileRef,
     MysqlRecipe,
+    NginxRecipe,
+    RedisRecipe,
     RuntimePhpRecipe,
     SourceFileRef,
     load_all_recipes,
@@ -42,6 +45,7 @@ from openels.verify_source import (
 from openels.watch import (
     BaseImageUpdate,
     BaseWatchReport,
+    DebianWatchResult,
     MysqlWatchResult,
     RuntimePhpWatchResult,
     WatchReport,
@@ -50,7 +54,9 @@ from openels.watch import (
     apply_base_report,
     apply_watch_report,
     compare_deb_versions,
+    format_debian_immutable_tag,
     format_mysql_immutable_tag,
+    parse_debian_sources_stanza,
     watch_mysql_recipe,
 )
 
@@ -62,12 +68,15 @@ ALLOWED_BASE_REPOS = {
 
 def test_all_committed_recipes_validate(repo_root: Path) -> None:
     recipes = load_all_recipes(repo_root)
-    assert len(recipes) >= 4
+    assert len(recipes) >= 7
     types = {(r.product_type, r.series) for _, r in recipes}
     assert ("mysql", "8.0") in types
     assert ("runtime-php", "7.4") in types
     assert ("runtime-php", "8.0") in types
     assert ("runtime-php", "8.1") in types
+    assert ("runtime-php", "8.2") in types
+    assert ("nginx", "1.24") in types
+    assert ("redis", "7.0") in types
 
     for _, recipe in recipes:
         validate_repo_references(repo_root, recipe)
@@ -859,3 +868,251 @@ def test_models_hardening_base_repo_allowlist_label_injection_org_clause4_and_re
     urls = manifest["gpl_lgpl_source_packages"][0]["snapshot_pool_urls"]
     assert any("archive/debian/" in u for u in urls)
     assert any("archive/debian-security/" in u for u in urls)
+
+    # 8. Launchpad librarian redirect host is explicitly permitted (Stage 2A fix)
+    lp_lib_resp = httpx.Response(
+        200, request=httpx.Request("GET", "https://launchpadlibrarian.net/123456/nginx_1.24.0.orig.tar.gz")
+    )
+    _assert_allowed_response_url(lp_lib_resp)
+
+
+def test_stage2a_nginx_and_redis_rendered_dockerfiles_and_legal_gates(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    nginx_df = (repo_root / "images" / "nginx" / "1.24" / "Dockerfile").read_text(encoding="utf-8")
+    assert "ARG APT_SNAPSHOT" not in nginx_df
+    assert "ARG NGINX_PKG_VERSION" not in nginx_df
+    assert "COPY --chmod=0644 common/openels-guard.sh /usr/local/lib/openels/openels-guard.sh" in nginx_df
+    assert "COPY --chmod=0755 nginx/1.24/docker-entrypoint.sh /docker-entrypoint.sh" in nginx_df
+    assert "org.openels.security.pqc-note=" in nginx_df
+    assert "gosu" not in nginx_df
+
+    redis_df = (repo_root / "images" / "redis" / "7.0" / "Dockerfile").read_text(encoding="utf-8")
+    assert "ARG APT_SNAPSHOT" not in redis_df
+    assert "ARG REDIS_PKG_VERSION" not in redis_df
+    assert "COPY --chmod=0644 common/openels-guard.sh /usr/local/lib/openels/openels-guard.sh" in redis_df
+    assert "COPY --chmod=0755 redis/7.0/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh" in redis_df
+    assert "/usr/share/doc/redis-server/copyright" in redis_df
+    assert "/usr/share/doc/openels/LICENSE.REDIS-BSD3" in redis_df
+    assert 'org.openels.upstream.lts-tier="best_effort"' in redis_df
+    assert "BSD-3-Clause" in redis_df
+    assert "setpriv --reuid=999 --regid=999" in redis_df
+    redis_code_lines = [ln for ln in redis_df.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any("gosu" in ln for ln in redis_code_lines)
+
+    # Nginx schema guardrails
+    raw_nginx = yaml.safe_load((repo_root / "recipes/nginx/1.24.yaml").read_text(encoding="utf-8"))
+    bad_ng_comp = copy.deepcopy(raw_nginx)
+    bad_ng_comp["upstream"]["component"] = "universe"
+    with pytest.raises(ValidationError, match="main"):
+        RECIPE_ADAPTER.validate_python(bad_ng_comp)
+
+    bad_ng_base = copy.deepcopy(raw_nginx)
+    bad_ng_base["base_image"]["repository"] = "docker.io/library/debian"
+    with pytest.raises(ValidationError, match="ubuntu"):
+        RECIPE_ADAPTER.validate_python(bad_ng_base)
+
+    # Redis schema guardrails (strict BSD-3-Clause, best_effort tier, pinned SHA-256)
+    raw_redis = yaml.safe_load((repo_root / "recipes/redis/7.0.yaml").read_text(encoding="utf-8"))
+    for forbidden_lic in ("RSALv2", "SSPLv1", "AGPL-3.0-only"):
+        bad_lic = copy.deepcopy(raw_redis)
+        bad_lic["licensing"]["primary_license"] = forbidden_lic
+        with pytest.raises(ValidationError):
+            RECIPE_ADAPTER.validate_python(bad_lic)
+
+    bad_tier = copy.deepcopy(raw_redis)
+    bad_tier["upstream"]["lts_support_tier"] = "commercial"
+    with pytest.raises(ValidationError):
+        RECIPE_ADAPTER.validate_python(bad_tier)
+
+    bad_sha = copy.deepcopy(raw_redis)
+    bad_sha["upstream"]["source_files"][0]["sha256"] = "not-a-sha"
+    with pytest.raises(ValidationError):
+        RECIPE_ADAPTER.validate_python(bad_sha)
+
+    bad_red_base = copy.deepcopy(raw_redis)
+    bad_red_base["base_image"]["repository"] = "docker.io/library/ubuntu"
+    with pytest.raises(ValidationError, match="(?i)debian"):
+        RECIPE_ADAPTER.validate_python(bad_red_base)
+
+    with pytest.raises(ValidationError, match="allowed Debian hosts"):
+        DebianSourceFileRef(
+            filename="redis_7.0.15.orig.tar.gz",
+            url="https://evil.example.com/redis_7.0.15.orig.tar.gz",
+            sha256="a" * 64,
+        )
+
+    # Guard library must exist for nginx & redis recipes
+    nginx_recipe = load_recipe(repo_root / "recipes/nginx/1.24.yaml")
+    redis_recipe = load_recipe(repo_root / "recipes/redis/7.0.yaml")
+    assert isinstance(nginx_recipe, NginxRecipe)
+    assert isinstance(redis_recipe, RedisRecipe)
+    with pytest.raises(FileNotFoundError, match="openels-guard.sh"):
+        validate_repo_references(tmp_path, nginx_recipe)
+    with pytest.raises(FileNotFoundError, match="openels-guard.sh"):
+        validate_repo_references(tmp_path, redis_recipe)
+
+
+def test_stage2a_formatters_debian_parser_sbom_and_base_apply(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    assert format_mysql_immutable_tag("1.24.0-2ubuntu7.23", 1) == "1.24.0-2ubuntu7.23-r1"
+    assert format_debian_immutable_tag("5:7.0.15-1~deb12u10", 1) == "7.0.15-deb12u10-r1"
+    assert format_debian_immutable_tag("5:7.0.15-1~deb12u10", 2) == "7.0.15-deb12u10-r2"
+
+    sample_deb_sources = (
+        "Package: redis\n"
+        "Version: 5:7.0.15-1~deb12u9\n"
+        "Directory: pool/updates/main/r/redis\n"
+        "Checksums-Sha256:\n"
+        f" {'1' * 64} 1234 redis_7.0.15-1~deb12u9.dsc\n\n"
+        "Package: redis\n"
+        "Version: 5:7.0.15-1~deb12u10\n"
+        "Directory: pool/updates/main/r/redis\n"
+        "Checksums-Sha256:\n"
+        f" {'2' * 64} 2345 redis_7.0.15-1~deb12u10.dsc\n"
+        f" {'3' * 64} 99999 redis_7.0.15.orig.tar.gz\n"
+    )
+    parsed = parse_debian_sources_stanza(sample_deb_sources, "redis", snapshot_ts="20261215T120000Z")
+    assert parsed is not None
+    ver, refs = parsed
+    assert ver == "5:7.0.15-1~deb12u10"
+    assert len(refs) == 2
+    assert refs[0].url.startswith("https://snapshot.debian.org/archive/debian-security/20261215T120000Z/")
+
+    # SPDX / OpenVEX / GPL manifest for Nginx & Redis
+    digest = "sha256:" + "d" * 64
+    base_spdx = {
+        "spdxVersion": "SPDX-2.3",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "documentDescribes": ["SPDXRef-Image"],
+        "packages": [],
+        "relationships": [],
+    }
+    nginx_recipe = load_recipe(repo_root / "recipes/nginx/1.24.yaml")
+    redis_recipe = load_recipe(repo_root / "recipes/redis/7.0.yaml")
+    assert isinstance(nginx_recipe, NginxRecipe)
+    assert isinstance(redis_recipe, RedisRecipe)
+
+    ng_spdx = merge_custom_spdx(
+        syft_spdx=base_spdx,
+        recipe=nginx_recipe,
+        image_ref="ghcr.io/open-els/nginx-compat:1.24",
+        image_digest=digest,
+    )
+    assert len(ng_spdx["annotations"]) == 1
+    assert "nginx=1.24.0-2ubuntu7.23" in ng_spdx["annotations"][0]["comment"]
+    ng_vex = generate_openvex(
+        recipe=nginx_recipe,
+        image_ref="ghcr.io/open-els/nginx-compat:1.24",
+        image_digest=digest,
+        vuln_ids=["CVE-2026-00001"],
+        verified_fixed_ids={"CVE-2026-00001"},
+    )
+    assert ng_vex["statements"][0]["products"][0]["subcomponents"][0]["@id"].startswith("pkg:deb/ubuntu/nginx@")
+
+    rd_spdx = merge_custom_spdx(
+        syft_spdx=base_spdx,
+        recipe=redis_recipe,
+        image_ref="ghcr.io/open-els/redis-compat:7.0",
+        image_digest=digest,
+    )
+    assert len(rd_spdx["annotations"]) == 1
+    assert "redis=5:7.0.15-1~deb12u10" in rd_spdx["annotations"][0]["comment"]
+    rd_vex = generate_openvex(
+        recipe=redis_recipe,
+        image_ref="ghcr.io/open-els/redis-compat:7.0",
+        image_digest=digest,
+        vuln_ids=["CVE-2026-00002"],
+        verified_fixed_ids={"CVE-2026-00002"},
+    )
+    assert "debian-bookworm-security" in rd_vex["statements"][0]["products"][0]["subcomponents"][0]["@id"]
+
+    rd_manifest = build_gpl_source_manifest(
+        recipe=redis_recipe,
+        recipe_rel_path="recipes/redis/7.0.yaml",
+        image_ref="ghcr.io/open-els/redis-compat:7.0",
+        image_digest=digest,
+        packages=parse_dpkg_inspection_tsv("libc6:amd64\tglibc\t2.36-9+deb12u9\t2.36-9+deb12u9\t1\n"),
+    )
+    assert any("debian-security" in u for u in rd_manifest["gpl_lgpl_source_packages"][0]["snapshot_pool_urls"])
+
+    # apply_base_report & apply_watch_report on Nginx and Redis
+    for subdir, fname in (("nginx", "1.24.yaml"), ("redis", "7.0.yaml")):
+        d = tmp_path / "recipes" / subdir
+        d.mkdir(parents=True)
+        (d / fname).write_text((repo_root / "recipes" / subdir / fname).read_text(encoding="utf-8"), encoding="utf-8")
+
+    base_report = BaseWatchReport(
+        checked_at="2026-12-16T00:00:00Z",
+        updates=[
+            BaseImageUpdate(
+                recipe_path="recipes/nginx/1.24.yaml",
+                repository=nginx_recipe.base_image.repository,
+                tag=nginx_recipe.base_image.tag,
+                current_digest=nginx_recipe.base_image.digest,
+                latest_digest="sha256:" + "e" * 64,
+                current_snapshot=nginx_recipe.base_image.apt_snapshot,
+                proposed_snapshot="20261216T000000Z",
+                update_available=True,
+            ),
+            BaseImageUpdate(
+                recipe_path="recipes/redis/7.0.yaml",
+                repository=redis_recipe.base_image.repository,
+                tag=redis_recipe.base_image.tag,
+                current_digest=redis_recipe.base_image.digest,
+                latest_digest="sha256:" + "f" * 64,
+                current_snapshot=redis_recipe.base_image.apt_snapshot,
+                proposed_snapshot="20261216T000000Z",
+                update_available=True,
+            ),
+        ],
+    )
+    updated_base = apply_base_report(tmp_path, base_report)
+    assert len(updated_base) == 2
+    ng_after = load_recipe(tmp_path / "recipes/nginx/1.24.yaml")
+    rd_after = load_recipe(tmp_path / "recipes/redis/7.0.yaml")
+    assert isinstance(ng_after, NginxRecipe) and ng_after.tags.immutable == "1.24.0-2ubuntu7.23-r2"
+    assert isinstance(rd_after, RedisRecipe) and rd_after.tags.immutable == "7.0.15-deb12u10-r2"
+    assert stat.S_IMODE((tmp_path / "recipes/redis/7.0.yaml").stat().st_mode) == 0o644
+
+    # Forward watch update for Redis
+    rd_watch = WatchReport(
+        checked_at="2026-12-16T01:00:00Z",
+        redis=[
+            DebianWatchResult(
+                recipe_path="recipes/redis/7.0.yaml",
+                series="7.0",
+                suite="bookworm-security",
+                component="main",
+                current_version="5:7.0.15-1~deb12u10",
+                latest_version="5:7.0.15-1~deb12u11",
+                evaluated_version="5:7.0.15-1~deb12u11",
+                update_available=True,
+                source_files=[
+                    DebianSourceFileRef(
+                        filename="redis_7.0.15-1~deb12u11.dsc",
+                        url="https://snapshot.debian.org/archive/debian-security/20261216T000000Z/pool/updates/main/r/redis/redis_7.0.15-1~deb12u11.dsc",
+                        sha256="a" * 64,
+                    ),
+                    DebianSourceFileRef(
+                        filename="redis_7.0.15.orig.tar.gz",
+                        url="https://snapshot.debian.org/archive/debian-security/20261216T000000Z/pool/updates/main/r/redis/redis_7.0.15.orig.tar.gz",
+                        sha256="b" * 64,
+                    ),
+                    DebianSourceFileRef(
+                        filename="redis_7.0.15-1~deb12u11.debian.tar.xz",
+                        url="https://snapshot.debian.org/archive/debian-security/20261216T000000Z/pool/updates/main/r/redis/redis_7.0.15-1~deb12u11.debian.tar.xz",
+                        sha256="c" * 64,
+                    ),
+                ],
+                recent_dlas=["DLA-4794-1", "DLA-4899-1"],
+            )
+        ],
+    )
+    updated_rd = apply_watch_report(tmp_path, rd_watch, apt_snapshot="20261216T000000Z")
+    assert len(updated_rd) == 1
+    rd_w_after = load_recipe(tmp_path / "recipes/redis/7.0.yaml")
+    assert isinstance(rd_w_after, RedisRecipe)
+    assert rd_w_after.revision == 1
+    assert rd_w_after.tags.immutable == "7.0.15-deb12u11-r1"

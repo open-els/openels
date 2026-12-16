@@ -23,7 +23,7 @@ SERIES_RE = re.compile(r"^\d+\.\d+$")
 SAFE_REPO_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 BASE_IMAGE_REPO_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{1,127}$")
 SAFE_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
-SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
+SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$")
 SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$")
 SAFE_PKG_VER_RE = re.compile(r"^[0-9][0-9A-Za-z.+:~-]{1,80}$")
 SAFE_SINGLE_LINE_TEXT_RE = re.compile(r'^[^\r\n"\\`]+$')
@@ -33,17 +33,27 @@ PATCH_REL_PATH_RE = re.compile(r"^\d+\.\d+/[A-Za-z0-9._+-]+\.patch$")
 PERMISSION_REL_PATH_RE = re.compile(r"^docs/permissions/[A-Za-z0-9._-]+\.(txt|md|pdf|asc)$")
 CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,7}$")
 GHSA_ID_RE = re.compile(r"^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$")
+DLA_ID_RE = re.compile(r"^DLA-\d+-\d+$")
 PLACEHOLDER_RE = re.compile(r"\{([^}]*)\}")
 
 ALLOWED_UBUNTU_SOURCE_HOSTS = frozenset(
     {
         "launchpad.net",
+        "launchpadlibrarian.net",
         "archive.ubuntu.com",
         "security.ubuntu.com",
         "ports.ubuntu.com",
         "snapshot.ubuntu.com",
     }
 )
+ALLOWED_DEBIAN_SOURCE_HOSTS = frozenset(
+    {
+        "snapshot.debian.org",
+        "deb.debian.org",
+        "security.debian.org",
+    }
+)
+ALLOWED_DEBIAN_TRACKER_HOSTS = frozenset({"security-tracker.debian.org"})
 ALLOWED_CHANGELOG_HOSTS = frozenset({"changelogs.ubuntu.com"})
 ALLOWED_BASE_IMAGE_REPOS = frozenset(
     {
@@ -629,7 +639,303 @@ class RuntimePhpRecipe(StrictModel):
         return self.tags.floating_template.replace("{variant}", variant)
 
 
-Recipe = Annotated[Union[MysqlRecipe, RuntimePhpRecipe], Field(discriminator="product_type")]
+class NginxLicensingSpec(StrictModel):
+    primary_license: Literal["BSD-2-Clause"]
+    entrypoint_upstream: str
+    entrypoint_commit: str
+    written_offer_years: int = Field(..., ge=3)
+
+    @field_validator("entrypoint_upstream")
+    @classmethod
+    def validate_entrypoint_upstream(cls, v: str) -> str:
+        v = v.rstrip("/")
+        if not GITHUB_REPO_URL_RE.match(v):
+            raise ValueError(f"entrypoint_upstream must be a GitHub repo HTTPS URL, got: {v!r}")
+        return v
+
+    @field_validator("entrypoint_commit")
+    @classmethod
+    def validate_commit(cls, v: str) -> str:
+        if not COMMIT_RE.match(v):
+            raise ValueError(f"entrypoint_commit must be a 40-char git SHA, got: {v!r}")
+        return v
+
+
+class NginxRecipe(StrictModel):
+    schema_version: Literal[1]
+    product_type: Literal["nginx"]
+    series: str
+    org: str
+    image_repo: str
+    revision: int = Field(..., ge=1)
+    architectures: list[Literal["linux/amd64", "linux/arm64"]] = Field(..., min_length=1)
+    variants: list[Literal["standard"]] = Field(..., min_length=1)
+    base_image: BaseImageSpec
+    upstream: MysqlUpstreamSpec
+    licensing: NginxLicensingSpec
+    tags: MysqlTagsSpec
+
+    @field_validator("series")
+    @classmethod
+    def validate_series(cls, v: str) -> str:
+        if not SERIES_RE.match(v):
+            raise ValueError(f"series must match MAJOR.MINOR (e.g. '1.24'), got: {v!r}")
+        return v
+
+    @field_validator("org", "image_repo")
+    @classmethod
+    def validate_repo(cls, v: str) -> str:
+        if not SAFE_REPO_RE.match(v):
+            raise ValueError(f"Invalid org/image_repo name: {v!r}")
+        return v
+
+    @field_validator("architectures")
+    @classmethod
+    def validate_unique_arches(
+        cls, v: list[Literal["linux/amd64", "linux/arm64"]]
+    ) -> list[Literal["linux/amd64", "linux/arm64"]]:
+        _validate_unique_list(list(v), "architectures")
+        return v
+
+    @field_validator("variants")
+    @classmethod
+    def validate_unique_variants(cls, v: list[Literal["standard"]]) -> list[Literal["standard"]]:
+        _validate_unique_list(list(v), "variants")
+        return v
+
+    @model_validator(mode="after")
+    def validate_nginx_invariants(self) -> NginxRecipe:
+        if self.base_image.repository != "docker.io/library/ubuntu":
+            raise ValueError(
+                f"NginxRecipe requires Ubuntu base image, got: {self.base_image.repository!r}"
+            )
+        expected_suffix = f"-r{self.revision}"
+        if not self.tags.immutable.endswith(expected_suffix):
+            raise ValueError(
+                f"tags.immutable ({self.tags.immutable!r}) must end with {expected_suffix!r}"
+            )
+        return self
+
+    def full_image_repo(self) -> str:
+        return f"ghcr.io/{self.org}/{self.image_repo}"
+
+
+class DebianSourceFileRef(StrictModel):
+    filename: str = Field(..., min_length=3)
+    url: str
+    sha256: str
+
+    @field_validator("filename")
+    @classmethod
+    def validate_filename(cls, v: str) -> str:
+        if not SAFE_FILENAME_RE.match(v) or "/" in v or "\\" in v or ".." in v:
+            raise ValueError(f"Invalid Debian source filename (path traversal blocked): {v!r}")
+        return v
+
+    @field_validator("url")
+    @classmethod
+    def validate_https_and_host(cls, v: str) -> str:
+        parsed = urlparse(v)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError(f"Debian source_files.url must use https://, got: {v!r}")
+        if parsed.hostname not in ALLOWED_DEBIAN_SOURCE_HOSTS:
+            raise ValueError(
+                f"Debian source_files.url host {parsed.hostname!r} not in allowed Debian hosts "
+                f"{sorted(ALLOWED_DEBIAN_SOURCE_HOSTS)}"
+            )
+        return v
+
+    @field_validator("sha256")
+    @classmethod
+    def validate_sha256(cls, v: str) -> str:
+        if not SHA256_HEX_RE.match(v):
+            raise ValueError(f"Debian source_files.sha256 must be 64-char hex, got: {v!r}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_filename_matches_url_basename(self) -> DebianSourceFileRef:
+        url_basename = PurePosixPath(urlparse(self.url).path).name
+        if url_basename != self.filename:
+            raise ValueError(
+                f"source_files.filename ({self.filename!r}) must match URL basename ({url_basename!r})"
+            )
+        return self
+
+
+class DebianAptUpstreamSpec(StrictModel):
+    provider: str = Field(..., min_length=3)
+    maintenance_note: str = Field(..., min_length=3)
+    lts_support_tier: Literal["best_effort"]
+    support_until: str
+    source_name: str
+    suite: Literal["bookworm-security", "trixie-security"]
+    component: str
+    package_version: str
+    upstream_base_version: str
+    security_tracker_url: str
+    source_files: list[DebianSourceFileRef] = Field(..., min_length=2)
+    recent_dlas: list[str] = Field(default_factory=list)
+
+    @field_validator("provider", "maintenance_note")
+    @classmethod
+    def validate_free_text(cls, v: str) -> str:
+        return _validate_single_line_text(v, "upstream text field")
+
+    @field_validator("source_name")
+    @classmethod
+    def validate_identifier(cls, v: str) -> str:
+        if not SAFE_IDENTIFIER_RE.match(v):
+            raise ValueError(f"Invalid upstream source_name: {v!r}")
+        return v
+
+    @field_validator("package_version")
+    @classmethod
+    def validate_pkg_ver(cls, v: str) -> str:
+        if not SAFE_PKG_VER_RE.match(v):
+            raise ValueError(f"Invalid Debian package version: {v!r}")
+        return v
+
+    @field_validator("upstream_base_version")
+    @classmethod
+    def validate_base_ver(cls, v: str) -> str:
+        if not UPSTREAM_BASE_VER_RE.match(v):
+            raise ValueError(f"Invalid upstream_base_version: {v!r}")
+        return v
+
+    @field_validator("component")
+    @classmethod
+    def validate_main_only(cls, v: str) -> str:
+        if v != "main":
+            raise ValueError(f"Policy violation (G5): Debian component must be 'main', got: {v!r}")
+        return v
+
+    @field_validator("support_until")
+    @classmethod
+    def validate_support_until(cls, v: str) -> str:
+        if not YEAR_MONTH_RE.match(v):
+            raise ValueError(f"support_until must be YYYY-MM, got: {v!r}")
+        return v
+
+    @field_validator("security_tracker_url")
+    @classmethod
+    def validate_tracker_url(cls, v: str) -> str:
+        parsed = urlparse(v)
+        if parsed.scheme != "https" or parsed.hostname not in ALLOWED_DEBIAN_TRACKER_HOSTS:
+            raise ValueError(
+                f"security_tracker_url must use https:// on {sorted(ALLOWED_DEBIAN_TRACKER_HOSTS)}, got: {v!r}"
+            )
+        return v
+
+    @field_validator("recent_dlas")
+    @classmethod
+    def validate_dlas(cls, dlas: list[str]) -> list[str]:
+        _validate_unique_list(dlas, "recent_dlas")
+        for dla in dlas:
+            if not DLA_ID_RE.match(dla):
+                raise ValueError(f"Invalid DLA identifier: {dla!r}")
+        return dlas
+
+    @model_validator(mode="after")
+    def validate_source_archives(self) -> DebianAptUpstreamSpec:
+        names = [f.filename for f in self.source_files]
+        if len(set(names)) != len(names):
+            raise ValueError(f"Duplicate filenames in source_files: {names!r}")
+        dsc_files = [n for n in names if n.endswith(".dsc")]
+        has_orig = any(".orig.tar." in n for n in names)
+        has_debian = any(".debian.tar." in n for n in names)
+        if len(dsc_files) != 1 or not (has_orig and has_debian):
+            raise ValueError(
+                "Debian corresponding source check failed: source_files must include exactly one .dsc, "
+                "plus .orig.tar.* and .debian.tar.*"
+            )
+        return self
+
+
+class RedisLicensingSpec(StrictModel):
+    primary_license: Literal["BSD-3-Clause"]
+    entrypoint_upstream: str
+    entrypoint_commit: str
+    written_offer_years: int = Field(..., ge=3)
+
+    @field_validator("entrypoint_upstream")
+    @classmethod
+    def validate_entrypoint_upstream(cls, v: str) -> str:
+        v = v.rstrip("/")
+        if not GITHUB_REPO_URL_RE.match(v):
+            raise ValueError(f"entrypoint_upstream must be a GitHub repo HTTPS URL, got: {v!r}")
+        return v
+
+    @field_validator("entrypoint_commit")
+    @classmethod
+    def validate_commit(cls, v: str) -> str:
+        if not COMMIT_RE.match(v):
+            raise ValueError(f"entrypoint_commit must be a 40-char git SHA, got: {v!r}")
+        return v
+
+
+class RedisRecipe(StrictModel):
+    schema_version: Literal[1]
+    product_type: Literal["redis"]
+    series: str
+    org: str
+    image_repo: str
+    revision: int = Field(..., ge=1)
+    architectures: list[Literal["linux/amd64", "linux/arm64"]] = Field(..., min_length=1)
+    variants: list[Literal["standard"]] = Field(..., min_length=1)
+    base_image: BaseImageSpec
+    upstream: DebianAptUpstreamSpec
+    licensing: RedisLicensingSpec
+    tags: MysqlTagsSpec
+
+    @field_validator("series")
+    @classmethod
+    def validate_series(cls, v: str) -> str:
+        if not SERIES_RE.match(v):
+            raise ValueError(f"series must match MAJOR.MINOR (e.g. '7.0'), got: {v!r}")
+        return v
+
+    @field_validator("org", "image_repo")
+    @classmethod
+    def validate_repo(cls, v: str) -> str:
+        if not SAFE_REPO_RE.match(v):
+            raise ValueError(f"Invalid org/image_repo name: {v!r}")
+        return v
+
+    @field_validator("architectures")
+    @classmethod
+    def validate_unique_arches(
+        cls, v: list[Literal["linux/amd64", "linux/arm64"]]
+    ) -> list[Literal["linux/amd64", "linux/arm64"]]:
+        _validate_unique_list(list(v), "architectures")
+        return v
+
+    @field_validator("variants")
+    @classmethod
+    def validate_unique_variants(cls, v: list[Literal["standard"]]) -> list[Literal["standard"]]:
+        _validate_unique_list(list(v), "variants")
+        return v
+
+    @model_validator(mode="after")
+    def validate_redis_invariants(self) -> RedisRecipe:
+        if self.base_image.repository != "docker.io/library/debian":
+            raise ValueError(
+                f"RedisRecipe (Stage 2A) requires Debian base image, got: {self.base_image.repository!r}"
+            )
+        expected_suffix = f"-r{self.revision}"
+        if not self.tags.immutable.endswith(expected_suffix):
+            raise ValueError(
+                f"tags.immutable ({self.tags.immutable!r}) must end with {expected_suffix!r}"
+            )
+        return self
+
+    def full_image_repo(self) -> str:
+        return f"ghcr.io/{self.org}/{self.image_repo}"
+
+
+Recipe = Annotated[
+    Union[MysqlRecipe, RuntimePhpRecipe, NginxRecipe, RedisRecipe],
+    Field(discriminator="product_type"),
+]
 RECIPE_ADAPTER: TypeAdapter[Recipe] = TypeAdapter(Recipe)
 
 
@@ -641,9 +947,15 @@ def _sha256_file_local(path: Path) -> str:
     return h.hexdigest()
 
 
-def validate_repo_references(repo_root: Path, recipe: MysqlRecipe | RuntimePhpRecipe) -> None:
-    """Verify repository-local file references (patch files & PHP License Clause 4 written permissions)."""
+def validate_repo_references(repo_root: Path, recipe: Recipe) -> None:
+    """Verify repository-local file references (patch files, shared guard & PHP Clause 4 permissions)."""
     resolved_root = repo_root.resolve()
+    if isinstance(recipe, (NginxRecipe, RedisRecipe)):
+        guard_file = (resolved_root / "images" / "common" / "openels-guard.sh").resolve()
+        if not guard_file.is_file():
+            raise FileNotFoundError(
+                f"Missing shared container guard library required by {recipe.product_type}: {guard_file}"
+            )
     if isinstance(recipe, RuntimePhpRecipe):
         patches_root = (resolved_root / "images" / "runtime-php" / "common" / "patches").resolve()
         for patch_ref in recipe.upstream.extra_patches:
@@ -681,7 +993,7 @@ def validate_repo_references(repo_root: Path, recipe: MysqlRecipe | RuntimePhpRe
                 )
 
 
-def load_recipe(path: Path, *, validate_filename: bool = False) -> MysqlRecipe | RuntimePhpRecipe:
+def load_recipe(path: Path, *, validate_filename: bool = False) -> Recipe:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Recipe file {path} must contain a YAML mapping")
@@ -710,8 +1022,8 @@ def discover_recipe_files(repo_root: Path) -> list[Path]:
     return found
 
 
-def load_all_recipes(repo_root: Path) -> list[tuple[Path, MysqlRecipe | RuntimePhpRecipe]]:
-    results: list[tuple[Path, MysqlRecipe | RuntimePhpRecipe]] = []
+def load_all_recipes(repo_root: Path) -> list[tuple[Path, Recipe]]:
+    results: list[tuple[Path, Recipe]] = []
     seen_keys: set[tuple[str, str, str]] = set()
     for path in discover_recipe_files(repo_root):
         recipe = load_recipe(path, validate_filename=True)

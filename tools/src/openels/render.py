@@ -8,6 +8,8 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from openels.models import (
     MysqlRecipe,
+    NginxRecipe,
+    RedisRecipe,
     RuntimePhpRecipe,
     atomic_write_text,
     load_all_recipes,
@@ -51,6 +53,10 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
 
     mysql_env = _make_jinja_env(repo_root / "images" / "mysql" / "templates")
     runtime_env = _make_jinja_env(repo_root / "images" / "runtime-php" / "templates")
+    nginx_tmpl_dir = repo_root / "images" / "nginx" / "templates"
+    nginx_env = _make_jinja_env(nginx_tmpl_dir) if nginx_tmpl_dir.is_dir() else None
+    redis_tmpl_dir = repo_root / "images" / "redis" / "templates"
+    redis_env = _make_jinja_env(redis_tmpl_dir) if redis_tmpl_dir.is_dir() else None
 
     for recipe_path, recipe in load_all_recipes(repo_root):
         validate_repo_references(repo_root, recipe)
@@ -200,6 +206,131 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                     "floating_tags": floating_tags,
                     "upstream_provider": recipe.upstream.provider,
                     "detail_api": f"/api/v1/runtime/{recipe.series}.json",
+                }
+            )
+
+        elif isinstance(recipe, NginxRecipe):
+            if nginx_env is None:
+                raise FileNotFoundError(f"Missing Nginx Dockerfile template directory: {nginx_tmpl_dir}")
+            tmpl = nginx_env.get_template("Dockerfile.j2")
+            dockerfile_content = tmpl.render(recipe=recipe)
+            dockerfile_path = _assert_inside_repo(
+                repo_root, repo_root / "images" / "nginx" / recipe.series / "Dockerfile"
+            )
+            artifacts.append(RenderedArtifact(path=dockerfile_path, content=dockerfile_content))
+
+            api_payload = {
+                "schema_version": 1,
+                "product_type": recipe.product_type,
+                "series": recipe.series,
+                "recipe": rel_recipe,
+                "repository": recipe.full_image_repo(),
+                "architectures": recipe.architectures,
+                "tags": {
+                    "immutable": recipe.tags.immutable,
+                    "floating": recipe.tags.floating,
+                },
+                "base_image": recipe.base_image.model_dump(),
+                "upstream": {
+                    "provider": recipe.upstream.provider,
+                    "maintenance_note": recipe.upstream.maintenance_note,
+                    "support_until": recipe.upstream.support_until,
+                    "source_name": recipe.upstream.source_name,
+                    "series": recipe.upstream.series,
+                    "pocket": recipe.upstream.pocket,
+                    "component": recipe.upstream.component,
+                    "package_version": recipe.upstream.package_version,
+                    "upstream_base_version": recipe.upstream.upstream_base_version,
+                    "eol_baseline_version": recipe.upstream.eol_baseline_version,
+                    "date_published": recipe.upstream.date_published,
+                    "changelog_url": recipe.upstream.changelog_url,
+                    "security_patches": recipe.upstream.security_patches,
+                    "post_eol_cve_count": recipe.upstream.post_eol_cve_count,
+                },
+                "known_limitations": [
+                    "Built against Ubuntu 24.04 LTS OpenSSL 3.0.x (classical TLS 1.3 only; does not include NIST ML-KEM/ML-DSA post-quantum algorithms). For public edge TLS termination requiring hybrid post-quantum key exchange (X25519MLKEM768), terminate behind a PQC-capable OpenSSL 3.5+ proxy."
+                ],
+                "licensing": recipe.licensing.model_dump(),
+                "disclaimer": (
+                    "Independent community build; not affiliated with or endorsed by "
+                    "F5, Inc., NGINX, or Canonical."
+                ),
+            }
+            api_path = _assert_inside_repo(
+                repo_root,
+                repo_root / "website" / "public" / "api" / "v1" / "nginx" / f"{recipe.series}.json",
+            )
+            artifacts.append(RenderedArtifact(path=api_path, content=_json_dumps(api_payload)))
+            catalog_entries.append(
+                {
+                    "product_type": recipe.product_type,
+                    "series": recipe.series,
+                    "repository": recipe.full_image_repo(),
+                    "immutable_tags": [recipe.tags.immutable],
+                    "floating_tags": recipe.tags.floating,
+                    "upstream_provider": recipe.upstream.provider,
+                    "detail_api": f"/api/v1/nginx/{recipe.series}.json",
+                }
+            )
+
+        elif isinstance(recipe, RedisRecipe):
+            if redis_env is None:
+                raise FileNotFoundError(f"Missing Redis Dockerfile template directory: {redis_tmpl_dir}")
+            tmpl = redis_env.get_template("Dockerfile.j2")
+            dockerfile_content = tmpl.render(recipe=recipe)
+            dockerfile_path = _assert_inside_repo(
+                repo_root, repo_root / "images" / "redis" / recipe.series / "Dockerfile"
+            )
+            artifacts.append(RenderedArtifact(path=dockerfile_path, content=dockerfile_content))
+
+            api_payload = {
+                "schema_version": 1,
+                "product_type": recipe.product_type,
+                "series": recipe.series,
+                "recipe": rel_recipe,
+                "repository": recipe.full_image_repo(),
+                "architectures": recipe.architectures,
+                "tags": {
+                    "immutable": recipe.tags.immutable,
+                    "floating": recipe.tags.floating,
+                },
+                "base_image": recipe.base_image.model_dump(),
+                "upstream": {
+                    "provider": recipe.upstream.provider,
+                    "maintenance_note": recipe.upstream.maintenance_note,
+                    "lts_support_tier": recipe.upstream.lts_support_tier,
+                    "support_until": recipe.upstream.support_until,
+                    "source_name": recipe.upstream.source_name,
+                    "suite": recipe.upstream.suite,
+                    "component": recipe.upstream.component,
+                    "package_version": recipe.upstream.package_version,
+                    "upstream_base_version": recipe.upstream.upstream_base_version,
+                    "security_tracker_url": recipe.upstream.security_tracker_url,
+                    "recent_dlas": recipe.upstream.recent_dlas,
+                },
+                "known_limitations": [
+                    "Debian 12 LTS is community best-effort maintenance (~230 packages through 2028-06) monitored continuously against debian-security-support; not equivalent to commercial vendor SLA. For a 2032-05 enterprise LTS horizon, see planned Stage 2B Redis 6.2 (AlmaLinux 9 Full-Life) or Valkey."
+                ],
+                "licensing": recipe.licensing.model_dump(),
+                "disclaimer": (
+                    "Independent community build of BSD-3-Clause Redis 7.0; not affiliated with "
+                    "or endorsed by Redis Ltd. or the Debian Project."
+                ),
+            }
+            api_path = _assert_inside_repo(
+                repo_root,
+                repo_root / "website" / "public" / "api" / "v1" / "redis" / f"{recipe.series}.json",
+            )
+            artifacts.append(RenderedArtifact(path=api_path, content=_json_dumps(api_payload)))
+            catalog_entries.append(
+                {
+                    "product_type": recipe.product_type,
+                    "series": recipe.series,
+                    "repository": recipe.full_image_repo(),
+                    "immutable_tags": [recipe.tags.immutable],
+                    "floating_tags": recipe.tags.floating,
+                    "upstream_provider": recipe.upstream.provider,
+                    "detail_api": f"/api/v1/redis/{recipe.series}.json",
                 }
             )
 

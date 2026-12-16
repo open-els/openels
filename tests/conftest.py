@@ -132,3 +132,31 @@ def php_image_resolver():
         return tag
 
     return _get
+
+
+@pytest.fixture(scope="session")
+def nginx124_image() -> str:
+    override = os.environ.get("OPENELS_NGINX124_IMAGE")
+    if override:
+        return override
+    tag = "openels-test/nginx-compat:1.24"
+    run_cmd(
+        ["docker", "build", "-f", "nginx/1.24/Dockerfile", "-t", tag, "."],
+        cwd=REPO_ROOT / "images",
+        timeout=900,
+    )
+    return tag
+
+
+@pytest.fixture(scope="session")
+def redis70_image() -> str:
+    override = os.environ.get("OPENELS_REDIS70_IMAGE")
+    if override:
+        return override
+    tag = "openels-test/redis-compat:7.0"
+    run_cmd(
+        ["docker", "build", "-f", "redis/7.0/Dockerfile", "-t", tag, "."],
+        cwd=REPO_ROOT / "images",
+        timeout=900,
+    )
+    return tag

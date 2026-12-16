@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import lzma
 import os
 import re
 import time
@@ -19,6 +20,7 @@ from openels.models import (
     COMMIT_RE,
     CVE_ID_RE,
     DIGEST_RE,
+    DLA_ID_RE,
     GHSA_ID_RE,
     PATCH_LEVEL_RE,
     RECIPE_ADAPTER,
@@ -28,7 +30,11 @@ from openels.models import (
     SAFE_TAG_RE,
     SERIES_RE,
     SNAPSHOT_RE,
+    DebianSourceFileRef,
     MysqlRecipe,
+    NginxRecipe,
+    Recipe,
+    RedisRecipe,
     RuntimePhpRecipe,
     SourceFileRef,
     atomic_write_text,
@@ -37,6 +43,8 @@ from openels.models import (
 
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b")
 GHSA_RE = re.compile(r"\bGHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}\b")
+DLA_RE = re.compile(r"\bDLA-\d+-\d+\b")
+DEBIAN_VER_RE = re.compile(r"^(?:\d+:)?(\d+\.\d+\.\d+)-\d+~?(deb\d+u\d+)$")
 PATCH_RE = re.compile(r"debian/patches/([A-Za-z0-9._-]+\.patch)")
 BACKPORT_RE = re.compile(r"^Backported from ([0-9.]+)", re.MULTILINE)
 UBUNTU_VER_RE = re.compile(r"^(\d+\.\d+\.\d+)-\d+ubuntu\d+\.(\d+\.\d+)\.(\d+)$")
@@ -116,6 +124,16 @@ def format_mysql_immutable_tag(package_version: str, revision: int) -> str:
         upstream_ver, ubuntu_rel, patch_num = m.groups()
         return f"{upstream_ver}-ubuntu{ubuntu_rel}.{patch_num}-r{revision}"
     sanitized = re.sub(r"[^A-Za-z0-9._-]", "-", package_version)
+    return f"{sanitized}-r{revision}"
+
+
+def format_debian_immutable_tag(package_version: str, revision: int) -> str:
+    m = DEBIAN_VER_RE.match(package_version)
+    if m:
+        upstream_ver, deb_suffix = m.groups()
+        return f"{upstream_ver}-{deb_suffix}-r{revision}"
+    no_epoch = package_version.split(":", 1)[-1]
+    sanitized = re.sub(r"[^A-Za-z0-9._-]", "-", no_epoch)
     return f"{sanitized}-r{revision}"
 
 
@@ -295,6 +313,56 @@ class RuntimePhpWatchResult(BaseModel):
         return ids
 
 
+class DebianWatchResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipe_path: str
+    series: str
+    suite: str
+    component: str
+    current_version: str
+    latest_version: str
+    evaluated_version: str
+    update_available: bool
+    source_files: list[DebianSourceFileRef] = Field(default_factory=list)
+    recent_dlas: list[str] = Field(default_factory=list)
+    lts_unsupported_warning: bool = False
+
+    @field_validator("recipe_path")
+    @classmethod
+    def check_recipe_path(cls, v: str) -> str:
+        return _validate_recipe_rel_path(v)
+
+    @field_validator("series")
+    @classmethod
+    def check_series(cls, v: str) -> str:
+        if not SERIES_RE.match(v):
+            raise ValueError(f"Invalid series: {v!r}")
+        return v
+
+    @field_validator("current_version", "latest_version", "evaluated_version")
+    @classmethod
+    def check_pkg_ver(cls, v: str) -> str:
+        if not SAFE_PKG_VER_RE.match(v):
+            raise ValueError(f"Invalid Debian package version: {v!r}")
+        return v
+
+    @field_validator("component")
+    @classmethod
+    def check_component(cls, v: str) -> str:
+        if v != "main":
+            raise ValueError(f"Only Debian 'main' component is permitted, got: {v!r}")
+        return v
+
+    @field_validator("recent_dlas")
+    @classmethod
+    def check_dlas(cls, dlas: list[str]) -> list[str]:
+        for dla in dlas:
+            if not DLA_ID_RE.match(dla):
+                raise ValueError(f"Invalid DLA ID: {dla!r}")
+        return dlas
+
+
 class WatchReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -302,11 +370,16 @@ class WatchReport(BaseModel):
     checked_at: str
     mysql: list[MysqlWatchResult] = Field(default_factory=list)
     runtime_php: list[RuntimePhpWatchResult] = Field(default_factory=list)
+    nginx: list[MysqlWatchResult] = Field(default_factory=list)
+    redis: list[DebianWatchResult] = Field(default_factory=list)
 
     @property
     def has_updates(self) -> bool:
-        return any(m.update_available for m in self.mysql) or any(
-            p.update_available and not p.history_rewritten for p in self.runtime_php
+        return (
+            any(m.update_available for m in self.mysql)
+            or any(n.update_available for n in self.nginx)
+            or any(r.update_available for r in self.redis)
+            or any(p.update_available and not p.history_rewritten for p in self.runtime_php)
         )
 
 
@@ -438,7 +511,7 @@ def _parse_ubuntu_cve_release_status(
 def watch_mysql_recipe(
     public_client: httpx.Client,
     recipe_rel_path: str,
-    recipe: MysqlRecipe,
+    recipe: MysqlRecipe | NginxRecipe,
     cross_check_limit: int = 25,
     *,
     pinned_only: bool = False,
@@ -706,9 +779,117 @@ def watch_runtime_php_recipe(
     )
 
 
+def parse_debian_sources_stanza(
+    sources_text: str, source_name: str, snapshot_ts: str | None = None
+) -> tuple[str, list[DebianSourceFileRef]] | None:
+    """Parse Debian Sources index and return highest (version, source_files) for source_name."""
+    candidates: list[tuple[str, list[DebianSourceFileRef]]] = []
+    for stanza in sources_text.split("\n\n"):
+        pkg = ""
+        ver = ""
+        directory = ""
+        in_sha256 = False
+        files: list[tuple[str, str]] = []
+        for line in stanza.splitlines():
+            if line.startswith("Package: "):
+                pkg = line.split(":", 1)[1].strip()
+                in_sha256 = False
+            elif line.startswith("Version: "):
+                ver = line.split(":", 1)[1].strip()
+                in_sha256 = False
+            elif line.startswith("Directory: "):
+                directory = line.split(":", 1)[1].strip().strip("/")
+                in_sha256 = False
+            elif line.startswith("Checksums-Sha256:"):
+                in_sha256 = True
+            elif in_sha256:
+                if not line.startswith(" "):
+                    in_sha256 = False
+                    continue
+                parts = line.strip().split()
+                if len(parts) == 3:
+                    files.append((parts[2], parts[0]))
+        if pkg != source_name or not ver or not directory or not files:
+            continue
+        base = (
+            f"https://snapshot.debian.org/archive/debian-security/{snapshot_ts}"
+            if snapshot_ts
+            else "https://deb.debian.org/debian-security"
+        )
+        refs = [
+            DebianSourceFileRef(filename=fname, url=f"{base}/{directory}/{fname}", sha256=sha)
+            for fname, sha in files
+        ]
+        candidates.append((ver, refs))
+    if not candidates:
+        return None
+    candidates.sort(key=cmp_to_key(lambda a, b: compare_deb_versions(a[0], b[0])), reverse=True)
+    return candidates[0]
+
+
+def watch_debian_recipe(
+    public_client: httpx.Client,
+    recipe_rel_path: str,
+    recipe: RedisRecipe,
+    *,
+    pinned_only: bool = False,
+) -> DebianWatchResult:
+    """Query Debian security Sources.xz and Debian Security Tracker for a Debian LTS package."""
+    up = recipe.upstream
+    if pinned_only:
+        return DebianWatchResult(
+            recipe_path=recipe_rel_path,
+            series=recipe.series,
+            suite=up.suite,
+            component=up.component,
+            current_version=up.package_version,
+            latest_version=up.package_version,
+            evaluated_version=up.package_version,
+            update_available=False,
+            source_files=list(up.source_files),
+            recent_dlas=list(up.recent_dlas),
+            lts_unsupported_warning=False,
+        )
+
+    sources_url = f"https://deb.debian.org/debian-security/dists/{up.suite}/{up.component}/source/Sources.xz"
+    resp = _get_with_retry(public_client, sources_url)
+    sources_text = lzma.decompress(resp.content).decode("utf-8", errors="replace")
+    parsed = parse_debian_sources_stanza(sources_text, up.source_name)
+    if parsed is None:
+        raise RuntimeError(f"Package {up.source_name!r} not found in {sources_url}")
+    latest_version, source_files = parsed
+
+    recent_dlas = list(up.recent_dlas)
+    lts_unsupported_warning = False
+    try:
+        tracker_resp = _get_with_retry(public_client, up.security_tracker_url)
+        html = tracker_resp.text
+        found_dlas = sorted(set(DLA_RE.findall(html)))
+        if found_dlas:
+            recent_dlas = found_dlas[-10:]
+        if "end-of-life" in html.lower() and up.suite.split("-", 1)[0] in html.lower():
+            lts_unsupported_warning = True
+    except httpx.HTTPError:
+        pass
+
+    return DebianWatchResult(
+        recipe_path=recipe_rel_path,
+        series=recipe.series,
+        suite=up.suite,
+        component=up.component,
+        current_version=up.package_version,
+        latest_version=latest_version,
+        evaluated_version=latest_version,
+        update_available=compare_deb_versions(latest_version, up.package_version) > 0,
+        source_files=source_files,
+        recent_dlas=recent_dlas,
+        lts_unsupported_warning=lts_unsupported_warning,
+    )
+
+
 def run_watch(
     repo_root: Path,
-    target: Literal["all", "mysql", "runtime-php"] = "all",
+    target: Literal["all", "mysql", "runtime-php", "nginx", "redis"] = "all",
     cross_check_limit: int = 25,
     *,
     pinned_only: bool = False,
@@ -716,6 +897,8 @@ def run_watch(
     repo_root = repo_root.resolve()
     mysql_results: list[MysqlWatchResult] = []
     php_results: list[RuntimePhpWatchResult] = []
+    nginx_results: list[MysqlWatchResult] = []
+    redis_results: list[DebianWatchResult] = []
     ghsa_cache: dict[str, tuple[int, dict[str, object] | None]] = {}
 
     # Strictly separate authenticated GitHub API client from unauthenticated public HTTP client
@@ -732,6 +915,25 @@ def run_watch(
                         rel,
                         recipe,
                         cross_check_limit=cross_check_limit,
+                        pinned_only=pinned_only,
+                    )
+                )
+            elif isinstance(recipe, NginxRecipe) and target in ("all", "nginx"):
+                nginx_results.append(
+                    watch_mysql_recipe(
+                        public_client,
+                        rel,
+                        recipe,
+                        cross_check_limit=cross_check_limit,
+                        pinned_only=pinned_only,
+                    )
+                )
+            elif isinstance(recipe, RedisRecipe) and target in ("all", "redis"):
+                redis_results.append(
+                    watch_debian_recipe(
+                        public_client,
+                        rel,
+                        recipe,
                         pinned_only=pinned_only,
                     )
                 )
@@ -752,6 +954,8 @@ def run_watch(
         checked_at=datetime.now(timezone.utc).isoformat(),
         mysql=mysql_results,
         runtime_php=php_results,
+        nginx=nginx_results,
+        redis=redis_results,
     )
 
 
@@ -900,6 +1104,71 @@ def apply_watch_report(
             raise ValueError(f"Series mismatch for {p.recipe_path}: {validated.series} != {path.stem}")
         staged.append((path, yaml.safe_dump(raw, sort_keys=False, allow_unicode=True)))
 
+    for n in report.nginx:
+        if not n.update_available:
+            continue
+        path = _resolve_recipe_path(repo_root, n.recipe_path)
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("product_type") != "nginx":
+            raise ValueError(f"Expected nginx recipe at {n.recipe_path}")
+        current_recipe = RECIPE_ADAPTER.validate_python(raw)
+        if not isinstance(current_recipe, NginxRecipe):
+            raise ValueError(f"Expected NginxRecipe at {n.recipe_path}")
+        if current_recipe.series != n.series or current_recipe.upstream.package_version != n.current_version:
+            raise ValueError(f"Stale or mismatched nginx watch report for {n.recipe_path}")
+        if compare_deb_versions(n.latest_version, current_recipe.upstream.package_version) <= 0:
+            raise ValueError(f"Refusing non-forward Nginx update for {n.recipe_path}")
+        new_rev = 1
+        new_imm = format_mysql_immutable_tag(n.latest_version, new_rev)
+        if new_imm == current_recipe.tags.immutable:
+            new_rev = current_recipe.revision + 1
+            new_imm = format_mysql_immutable_tag(n.latest_version, new_rev)
+        raw["revision"] = new_rev
+        if apt_snapshot:
+            raw["base_image"]["apt_snapshot"] = apt_snapshot
+        raw["upstream"]["package_version"] = n.latest_version
+        raw["upstream"]["date_published"] = n.date_published
+        raw["upstream"]["changelog_url"] = n.changelog_url
+        raw["upstream"]["source_files"] = [sf.model_dump() for sf in n.source_files]
+        raw["upstream"]["security_patches"] = n.security_patches
+        raw["upstream"]["post_eol_cve_count"] = len(n.post_eol_cves)
+        raw["tags"]["immutable"] = new_imm
+        validated = RECIPE_ADAPTER.validate_python(raw)
+        if validated.series != path.stem:
+            raise ValueError(f"Series mismatch for {n.recipe_path}: {validated.series} != {path.stem}")
+        staged.append((path, yaml.safe_dump(raw, sort_keys=False, allow_unicode=True)))
+
+    for r in report.redis:
+        if not r.update_available:
+            continue
+        path = _resolve_recipe_path(repo_root, r.recipe_path)
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("product_type") != "redis":
+            raise ValueError(f"Expected redis recipe at {r.recipe_path}")
+        current_recipe = RECIPE_ADAPTER.validate_python(raw)
+        if not isinstance(current_recipe, RedisRecipe):
+            raise ValueError(f"Expected RedisRecipe at {r.recipe_path}")
+        if current_recipe.series != r.series or current_recipe.upstream.package_version != r.current_version:
+            raise ValueError(f"Stale or mismatched redis watch report for {r.recipe_path}")
+        if compare_deb_versions(r.latest_version, current_recipe.upstream.package_version) <= 0:
+            raise ValueError(f"Refusing non-forward Redis update for {r.recipe_path}")
+        new_rev = 1
+        new_imm = format_debian_immutable_tag(r.latest_version, new_rev)
+        if new_imm == current_recipe.tags.immutable:
+            new_rev = current_recipe.revision + 1
+            new_imm = format_debian_immutable_tag(r.latest_version, new_rev)
+        raw["revision"] = new_rev
+        if apt_snapshot:
+            raw["base_image"]["apt_snapshot"] = apt_snapshot
+        raw["upstream"]["package_version"] = r.latest_version
+        raw["upstream"]["source_files"] = [sf.model_dump() for sf in r.source_files]
+        raw["upstream"]["recent_dlas"] = r.recent_dlas
+        raw["tags"]["immutable"] = new_imm
+        validated = RECIPE_ADAPTER.validate_python(raw)
+        if validated.series != path.stem:
+            raise ValueError(f"Series mismatch for {r.recipe_path}: {validated.series} != {path.stem}")
+        staged.append((path, yaml.safe_dump(raw, sort_keys=False, allow_unicode=True)))
+
     # Phase 3: Commit all validated changes atomically
     updated: list[Path] = []
     for path, content in staged:
@@ -937,9 +1206,7 @@ def _fetch_dockerhub_digest(client: httpx.Client, repository: str, tag: str) -> 
     return digest
 
 
-def _resolve_verified_snapshot(
-    client: httpx.Client, recipe: MysqlRecipe | RuntimePhpRecipe
-) -> str:
+def _resolve_verified_snapshot(client: httpx.Client, recipe: Recipe) -> str:
     """Propose a fresh UTC snapshot (now - 2h rounded down) verified via InRelease HEAD.
 
     Intentionally advances apt_snapshot during weekly rebuild-base.yml runs so OS security fixes
@@ -949,7 +1216,7 @@ def _resolve_verified_snapshot(
         minute=0, second=0, microsecond=0
     )
     ts = candidate.strftime("%Y%m%dT%H%M%SZ")
-    if isinstance(recipe, MysqlRecipe):
+    if isinstance(recipe, (MysqlRecipe, NginxRecipe)):
         suite = recipe.upstream.series
         probe = f"https://snapshot.ubuntu.com/ubuntu/{ts}/dists/{suite}/InRelease"
     else:
@@ -1022,8 +1289,12 @@ def apply_base_report(repo_root: Path, report: BaseWatchReport) -> list[Path]:
         raw["base_image"]["digest"] = item.latest_digest
         raw["base_image"]["apt_snapshot"] = item.proposed_snapshot
 
-        if isinstance(current_recipe, MysqlRecipe):
+        if isinstance(current_recipe, (MysqlRecipe, NginxRecipe)):
             raw["tags"]["immutable"] = format_mysql_immutable_tag(
+                current_recipe.upstream.package_version, new_rev
+            )
+        elif isinstance(current_recipe, RedisRecipe):
+            raw["tags"]["immutable"] = format_debian_immutable_tag(
                 current_recipe.upstream.package_version, new_rev
             )
         elif isinstance(current_recipe, RuntimePhpRecipe):
