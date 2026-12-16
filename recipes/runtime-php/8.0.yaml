@@ -5,7 +5,7 @@ org: open-els
 # PHP License 3.01 Clause 4 compliant repository name following the explicit
 # "Foo for PHP" allowlist ("saying 'Foo for PHP' instead of calling it 'PHP Foo' or 'phpfoo'").
 image_repo: els-for-php
-revision: 1
+revision: 2
 architectures:
   - linux/amd64
   - linux/arm64
@@ -18,7 +18,7 @@ base_image:
   repository: docker.io/library/debian
   tag: "bookworm-slim"
   digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
-  apt_snapshot: "20261214T120000Z"
+  apt_snapshot: "20261216T110000Z"
 
 upstream:
   provider: "remicollet/php-src-security"
@@ -49,5 +49,5 @@ licensing:
   written_offer_years: 3
 
 tags:
-  immutable_template: "8.0.30-sec20261204-{variant}-r1"
+  immutable_template: "8.0.30-sec20261204-{variant}-r2"
   floating_template: "8.0-{variant}"

@@ -109,6 +109,12 @@ def test_rendered_php_dockerfiles_enforce_clause4_and_hardened_patching(repo_roo
         if "patch -p1" in content:
             assert "patch -p1 --batch --forward --fuzz=0" in content
             assert "COPY --chmod=0644 common/patches/ " not in content
+        # PEAR installer must be pinned by commit SHA + SHA-256 (never unpinned pear.php.net fetch)
+        assert re.search(
+            r"https://raw\.githubusercontent\.com/pear/pearweb_phars/[0-9a-f]{40}/install-pear-nozlib\.phar",
+            content,
+        )
+        assert "  pear/install-pear-nozlib.phar\" | sha256sum -c -" in content
         # Apache docroot must be 0755 (never world-writable 1777)
         if df.parent.name == "apache":
             assert "chmod 0755 /var/www/html" in content

@@ -30,7 +30,7 @@ LABEL org.opencontainers.image.title="OpenELS for PHP 8.1 (apache)" \
       org.opencontainers.image.description="Independent community security-patched build (OpenELS for PHP 8.1) from remicollet/php-src-security (PHP-8.1-security-backports), drop-in compatible with official 8.1-apache container interfaces. Not affiliated with or endorsed by The PHP Group." \
       org.opencontainers.image.url="https://openels.org" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
-      org.opencontainers.image.version="8.1.34-sec20261204-apache-r2" \
+      org.opencontainers.image.version="8.1.34-sec20261204-apache-r3" \
       org.opencontainers.image.licenses="PHP-3.01" \
       org.openels.licensing.scope="primary-runtime; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.repository="https://github.com/remicollet/php-src-security" \
@@ -38,13 +38,13 @@ LABEL org.opencontainers.image.title="OpenELS for PHP 8.1 (apache)" \
       org.openels.upstream.commit="8acdc6cbe21d989693173fd31f214a46e8d053c5" \
       org.openels.upstream.base-version="8.1.34" \
       org.openels.upstream.patch-level="sec20261204" \
-      org.openels.upstream.snapshot="20261214T120000Z"
+      org.openels.upstream.snapshot="20261216T110000Z"
 
 # 1. Pin Debian 12 snapshot & upgrade base OS to eliminate fixable OS CVEs
 RUN set -eux; \
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
     printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm-updates main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s/ bookworm-security main\n' \
-      "20261214T120000Z" "20261214T120000Z" "20261214T120000Z" > /etc/apt/sources.list.d/debian-snapshot.list; \
+      "20261216T110000Z" "20261216T110000Z" "20261216T110000Z" > /etc/apt/sources.list.d/debian-snapshot.list; \
     printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
@@ -126,6 +126,12 @@ RUN set -eux; \
     rm -rf .git; \
     ./buildconf --force; \
     tar -cJf /usr/src/php.tar.xz -C /usr/src php; \
+    if [ ! -f pear/install-pear-nozlib.phar ]; then \
+      curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 180 \
+        "https://raw.githubusercontent.com/pear/pearweb_phars/72aa5f771f56aaf826641b21159453f993e44450/install-pear-nozlib.phar" \
+        -o pear/install-pear-nozlib.phar; \
+      echo "a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039  pear/install-pear-nozlib.phar" | sha256sum -c -; \
+    fi; \
     gnuArch="$(dpkg-architecture --query DEB_BUILD_GNU_TYPE)"; \
     debMultiarch="$(dpkg-architecture --query DEB_BUILD_MULTIARCH)"; \
     export CFLAGS="$PHP_CFLAGS" CPPFLAGS="$PHP_CPPFLAGS" LDFLAGS="$PHP_LDFLAGS"; \

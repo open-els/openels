@@ -37,7 +37,7 @@
       "series": "7.0",
       "repository": "ghcr.io/open-els/redis-compat",
       "immutable_tags": [
-        "7.0.15-deb12u10-r1"
+        "7.0.15-deb12u10-r2"
       ],
       "floating_tags": [
         "7.0",
@@ -51,9 +51,9 @@
       "series": "7.4",
       "repository": "ghcr.io/open-els/els-for-php",
       "immutable_tags": [
-        "7.4.33-sec20261204-cli-r1",
-        "7.4.33-sec20261204-fpm-r1",
-        "7.4.33-sec20261204-apache-r1"
+        "7.4.33-sec20261204-cli-r2",
+        "7.4.33-sec20261204-fpm-r2",
+        "7.4.33-sec20261204-apache-r2"
       ],
       "floating_tags": [
         "7.4-cli",
@@ -68,9 +68,9 @@
       "series": "8.0",
       "repository": "ghcr.io/open-els/els-for-php",
       "immutable_tags": [
-        "8.0.30-sec20261204-cli-r1",
-        "8.0.30-sec20261204-fpm-r1",
-        "8.0.30-sec20261204-apache-r1"
+        "8.0.30-sec20261204-cli-r2",
+        "8.0.30-sec20261204-fpm-r2",
+        "8.0.30-sec20261204-apache-r2"
       ],
       "floating_tags": [
         "8.0-cli",
@@ -85,9 +85,9 @@
       "series": "8.1",
       "repository": "ghcr.io/open-els/els-for-php",
       "immutable_tags": [
-        "8.1.34-sec20261204-cli-r2",
-        "8.1.34-sec20261204-fpm-r2",
-        "8.1.34-sec20261204-apache-r2"
+        "8.1.34-sec20261204-cli-r3",
+        "8.1.34-sec20261204-fpm-r3",
+        "8.1.34-sec20261204-apache-r3"
       ],
       "floating_tags": [
         "8.1-cli",
@@ -102,9 +102,9 @@
       "series": "8.2",
       "repository": "ghcr.io/open-els/els-for-php",
       "immutable_tags": [
-        "8.2.36-sec20261117-cli-r1",
-        "8.2.36-sec20261117-fpm-r1",
-        "8.2.36-sec20261117-apache-r1"
+        "8.2.36-sec20261117-cli-r2",
+        "8.2.36-sec20261117-fpm-r2",
+        "8.2.36-sec20261117-apache-r2"
       ],
       "floating_tags": [
         "8.2-cli",
