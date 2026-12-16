@@ -36,6 +36,206 @@ def _json_dumps(data: object) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+def _js_safe_json(data: object) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False).replace("</", "<\\/")
+
+
+def _series_sort_key(series: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in series.split("."))
+
+
+def _build_website_data_js(
+    mysql_items: list[tuple[MysqlRecipe, dict[str, object]]],
+    php_items: list[tuple[RuntimePhpRecipe, dict[str, object]]],
+    catalog_payload: dict[str, object],
+) -> str:
+    stacks: list[dict[str, object]] = []
+    snapshots: list[str] = []
+
+    for recipe, _payload in sorted(
+        mysql_items, key=lambda item: _series_sort_key(item[0].series), reverse=True
+    ):
+        snapshots.append(recipe.base_image.apt_snapshot)
+        alt_floating = (
+            recipe.tags.floating[1] if len(recipe.tags.floating) > 1 else recipe.tags.floating[0]
+        )
+        stacks.append(
+            {
+                "id": f"mysql-{recipe.series}",
+                "productType": recipe.product_type,
+                "name": f"MySQL {recipe.series} Compat",
+                "shortName": f"MySQL {recipe.series}",
+                "series": recipe.series,
+                "repository": recipe.full_image_repo(),
+                "architectures": recipe.architectures,
+                "variants": [
+                    {
+                        "id": "standard",
+                        "label": "standard",
+                        "immutableTag": recipe.tags.immutable,
+                        "floatingTag": recipe.tags.floating[0],
+                        "altFloatingTag": alt_floating,
+                        "dockerfile": f"images/mysql/{recipe.series}/Dockerfile",
+                    }
+                ],
+                "baseImage": f"{recipe.base_image.repository}:{recipe.base_image.tag}",
+                "aptSnapshot": recipe.base_image.apt_snapshot,
+                "upstreamProvider": recipe.upstream.provider,
+                "upstreamVersion": recipe.upstream.package_version,
+                "baseVersion": recipe.upstream.upstream_base_version,
+                "supportUntil": recipe.upstream.support_until,
+                "supportHorizon": f"Through {recipe.upstream.support_until} (Ubuntu 24.04 Standard Support)",
+                "postEolCveCount": recipe.upstream.post_eol_cve_count,
+                "patchSummary": (
+                    f"{recipe.upstream.post_eol_cve_count} post-EOL CVEs tracked "
+                    f"({len(recipe.upstream.security_patches)} Ubuntu security patch series)"
+                ),
+                "cveMetricLabel": f"{recipe.upstream.post_eol_cve_count} Post-EOL CVEs",
+                "license": recipe.licensing.primary_license,
+                "writtenOfferYears": recipe.licensing.written_offer_years,
+                "detailApi": f"/api/v1/mysql/{recipe.series}.json",
+                "upstreamRefLabel": f"Canonical Security Pocket ({recipe.upstream.component})",
+                "upstreamRefUrl": recipe.upstream.changelog_url,
+                "officialReplaceFrom": f"mysql:{recipe.upstream.upstream_base_version}",
+            }
+        )
+
+    variant_order = {"fpm": 0, "cli": 1, "apache": 2}
+    for recipe, _payload in sorted(
+        php_items, key=lambda item: _series_sort_key(item[0].series), reverse=True
+    ):
+        snapshots.append(recipe.base_image.apt_snapshot)
+        ordered_variants = sorted(
+            recipe.variants, key=lambda v: (variant_order.get(v, 99), v)
+        )
+        variants_list = [
+            {
+                "id": variant,
+                "label": variant,
+                "immutableTag": recipe.immutable_tag(variant),
+                "floatingTag": recipe.floating_tag(variant),
+                "dockerfile": f"images/runtime-php/{recipe.series}/{variant}/Dockerfile",
+            }
+            for variant in ordered_variants
+        ]
+        patch_count = len(recipe.upstream.extra_patches)
+        upstream_provider = (
+            recipe.upstream.provider
+            if recipe.upstream.openssl3_native
+            else f"{recipe.upstream.provider} + {patch_count} Debian Salsa patches"
+        )
+        stacks.append(
+            {
+                "id": f"php-{recipe.series}",
+                "productType": recipe.product_type,
+                "name": f"OpenELS for PHP {recipe.series}",
+                "shortName": f"PHP {recipe.series}",
+                "series": recipe.series,
+                "repository": recipe.full_image_repo(),
+                "architectures": recipe.architectures,
+                "variants": variants_list,
+                "baseImage": f"{recipe.base_image.repository}:{recipe.base_image.tag}",
+                "aptSnapshot": recipe.base_image.apt_snapshot,
+                "upstreamProvider": upstream_provider,
+                "upstreamVersion": f"{recipe.upstream.upstream_base_version} + {recipe.upstream.patch_level}",
+                "baseVersion": recipe.upstream.upstream_base_version,
+                "commit": recipe.upstream.commit,
+                "branch": recipe.upstream.branch,
+                "backportedGhsaCount": recipe.upstream.backported_ghsa_count,
+                "backportedCveCount": recipe.upstream.backported_cve_count,
+                "extraPatchCount": patch_count,
+                "supportHorizon": (
+                    "Community backport branch (native OpenSSL 3.0)"
+                    if recipe.upstream.openssl3_native
+                    else "Community backport branch (OpenSSL 3.0 patched)"
+                ),
+                "cveMetricLabel": (
+                    f"{recipe.upstream.backported_ghsa_count} GHSAs / "
+                    f"{recipe.upstream.backported_cve_count} CVEs"
+                ),
+                "license": recipe.licensing.primary_license,
+                "writtenOfferYears": recipe.licensing.written_offer_years,
+                "openssl3Native": recipe.upstream.openssl3_native,
+                "detailApi": f"/api/v1/runtime/{recipe.series}.json",
+                "upstreamRefLabel": f"commit {recipe.upstream.commit[:12]}",
+                "upstreamRefUrl": f"{recipe.upstream.repository}/commit/{recipe.upstream.commit}",
+                "officialReplaceFrom": f"php:{recipe.series}-{ordered_variants[0]}",
+            }
+        )
+
+    mysql_by_series = {r.series: p for r, p in mysql_items}
+    php_by_series = {r.series: p for r, p in php_items}
+
+    api_endpoints: list[dict[str, object]] = [
+        {
+            "path": "/api/v1/catalog.json",
+            "desc": "Master machine-readable index of all active stacks, tags, and upstream providers",
+            "descZh": "所有维护栈的不可变标签、浮动标签与上游补丁源主索引",
+            "sample": catalog_payload,
+        }
+    ]
+    if "8.0" in mysql_by_series:
+        api_endpoints.append(
+            {
+                "path": "/api/v1/mysql/8.0.json",
+                "desc": "Full Ubuntu 24.04 LTS snapshot lockfile, CVE count, security patches, and GPLv2 licensing metadata",
+                "descZh": "MySQL 8.0 Ubuntu 24.04 LTS 快照锁、CVE 追踪与 GPL-2.0-only 许可元数据",
+                "sample": mysql_by_series["8.0"],
+            }
+        )
+    if "8.1" in php_by_series:
+        api_endpoints.append(
+            {
+                "path": "/api/v1/runtime/8.1.json",
+                "desc": "Pinned commit SHA, variant tags, native OpenSSL 3 flag, and PHP License 3.01 compliance metadata",
+                "descZh": "OpenELS for PHP 8.1 锁定 Commit SHA、原生 OpenSSL 3 标记与三变体清单",
+                "sample": php_by_series["8.1"],
+            }
+        )
+    if "7.4" in php_by_series:
+        api_endpoints.append(
+            {
+                "path": "/api/v1/runtime/7.4.json",
+                "desc": "PHP 7.4 backport commit, SHA256-pinned Debian Salsa OpenSSL 3 patches, and disclosed limitations",
+                "descZh": "OpenELS for PHP 7.4 锁定 Commit、2 个 Debian Salsa 补丁哈希与边界说明",
+                "sample": php_by_series["7.4"],
+            }
+        )
+
+    latest_snapshot = max(snapshots) if snapshots else "20261214T120000Z"
+    snapshot_iso = f"{latest_snapshot[0:4]}-{latest_snapshot[4:6]}-{latest_snapshot[6:8]}"
+    total_immutable_tags = sum(len(s["variants"]) for s in stacks)
+
+    website_data = {
+        "project": "OpenELS",
+        "portal": "https://openels.org",
+        "organization": "https://github.com/open-els",
+        "repoUrl": "https://github.com/open-els/openels",
+        "releasesUrl": "https://github.com/open-els/openels/releases",
+        "securityUrl": "https://github.com/open-els/openels/blob/main/SECURITY.md",
+        "legalUrl": "https://github.com/open-els/openels/blob/main/docs/LEGAL_AND_COMPLIANCE.md",
+        "roadmapUrl": "https://github.com/open-els/openels/blob/main/docs/PHASE2_4_MULTI_ELS_PLAN.md",
+        "snapshotDate": latest_snapshot,
+        "snapshotDateIso": snapshot_iso,
+        "totalSeries": len(stacks),
+        "totalImmutableTags": total_immutable_tags,
+        "oidcIssuer": "https://token.actions.githubusercontent.com",
+        "oidcIdentityRegex": r"^https://github\.com/open-els/openels/\.github/workflows/release\.yml@refs/heads/main$",
+        "nonAffiliation": (
+            "OpenELS is an independent community project and is not affiliated with, sponsored by, "
+            "or endorsed by Oracle, Canonical, Debian, Red Hat, AlmaLinux, Percona, The PHP Group, "
+            "or CloudLinux/TuxCare."
+        ),
+        "phpClause6": "This product includes PHP software, freely available from <http://www.php.net/software/>.",
+        "stacks": stacks,
+        "apiEndpoints": api_endpoints,
+    }
+    return (
+        "// AUTO-GENERATED BY `openels render` FROM recipes/*.yaml — DO NOT EDIT BY HAND.\n"
+        f"window.OPENELS_DATA = {_js_safe_json(website_data)};\n"
+    )
+
+
 def _assert_inside_repo(repo_root: Path, target: Path) -> Path:
     resolved_root = repo_root.resolve()
     resolved_target = target.resolve()
@@ -48,6 +248,8 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
     repo_root = repo_root.resolve()
     artifacts: list[RenderedArtifact] = []
     catalog_entries: list[dict[str, object]] = []
+    mysql_items: list[tuple[MysqlRecipe, dict[str, object]]] = []
+    php_items: list[tuple[RuntimePhpRecipe, dict[str, object]]] = []
 
     mysql_env = _make_jinja_env(repo_root / "images" / "mysql" / "templates")
     runtime_env = _make_jinja_env(repo_root / "images" / "runtime-php" / "templates")
@@ -103,6 +305,7 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                 repo_root / "website" / "public" / "api" / "v1" / "mysql" / f"{recipe.series}.json",
             )
             artifacts.append(RenderedArtifact(path=api_path, content=_json_dumps(api_payload)))
+            mysql_items.append((recipe, api_payload))
             catalog_entries.append(
                 {
                     "product_type": recipe.product_type,
@@ -191,6 +394,7 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                 repo_root / "website" / "public" / "api" / "v1" / "runtime" / f"{recipe.series}.json",
             )
             artifacts.append(RenderedArtifact(path=api_path, content=_json_dumps(api_payload)))
+            php_items.append((recipe, api_payload))
             catalog_entries.append(
                 {
                     "product_type": recipe.product_type,
@@ -214,6 +418,15 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
         repo_root, repo_root / "website" / "public" / "api" / "v1" / "catalog.json"
     )
     artifacts.append(RenderedArtifact(path=catalog_path, content=_json_dumps(catalog_payload)))
+    website_data_path = _assert_inside_repo(
+        repo_root, repo_root / "website" / "public" / "assets" / "openels-data.js"
+    )
+    artifacts.append(
+        RenderedArtifact(
+            path=website_data_path,
+            content=_build_website_data_js(mysql_items, php_items, catalog_payload),
+        )
+    )
     return artifacts
 
 

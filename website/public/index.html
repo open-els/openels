@@ -1,0 +1,2009 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenELS — Community Extended Lifecycle Containers for MySQL 8.0 &amp; PHP</title>
+  <meta name="description" content="Free, reproducible multi-arch containers for EOL MySQL 8.0 and PHP 7.4–8.1 rebuilt strictly from public upstream security patches, with keyless Sigstore Cosign, SPDX 2.3 SBOM, and recipe-pinned OpenVEX." />
+  <link rel="canonical" href="https://openels.org/" />
+  <link rel="alternate" hreflang="en" href="https://openels.org/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://openels.org/zh/" />
+  <link rel="alternate" hreflang="x-default" href="https://openels.org/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="OpenELS" />
+  <meta property="og:title" content="OpenELS — Free Community ELS Containers for MySQL 8.0 &amp; PHP" />
+  <meta property="og:description" content="Free, reproducible multi-arch community container builds for MySQL 8.0 and PHP 7.4–8.1 from public upstream security backports, signed keyless via Sigstore Cosign." />
+  <meta property="og:url" content="https://openels.org/" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="zh_CN" />
+  <meta name="twitter:card" content="summary" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "name": "OpenELS",
+        "url": "https://openels.org/",
+        "sameAs": ["https://github.com/open-els/openels"],
+        "description": "Independent community open-source project building free, verifiable multi-arch containers from publicly available post-EOL security backports."
+      },
+      {
+        "@type": "WebSite",
+        "name": "OpenELS",
+        "url": "https://openels.org/",
+        "inLanguage": ["en", "zh-CN"]
+      },
+      {
+        "@type": "SoftwareSourceCode",
+        "name": "OpenELS",
+        "codeRepository": "https://github.com/open-els/openels",
+        "url": "https://openels.org/",
+        "programmingLanguage": ["Shell", "Python", "Dockerfile"],
+        "license": "https://github.com/open-els/openels/blob/main/LICENSE"
+      }
+    ]
+  }
+  </script>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect x='2' y='2' width='20' height='20' rx='6' fill='%23ffe28a' stroke='%23181817' stroke-width='2'/%3E%3Cpath d='M7 9h10M7 15h6' stroke='%23181817' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='16.5' cy='15' r='1.7' fill='%23059669'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    /* ==========================================================================
+       OpenELS · V01 Award Edition (Pass 2 — 8-Dimension Visually Audited Polish)
+       oil-html zine craft + oil-frontend geometry discipline + oil-motion physics.
+       Strict >= 14px minimum font floor; zero transition: all; visible-first motion.
+       ========================================================================== */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --font-display: 'Bricolage Grotesque', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-serif: 'Instrument Serif', Georgia, serif;
+      --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, monospace;
+
+      --paper: #fffefa;
+      --surface: #ffffff;
+      --surface-soft: #f6f5f0;
+      --ink: #171716;
+      --ink-2: #43433f;
+      --ink-3: #63635d;
+
+      --line: rgba(23, 23, 22, 0.12);
+      --line-strong: rgba(23, 23, 22, 0.26);
+      --grid-line: rgba(23, 23, 22, 0.042);
+
+      /* oil-html signature warm yellow system */
+      --illo-bg: #f8efd7;
+      --hl: #ffe28a;
+
+      /* Restrained semantic colors (strictly <= 2 hues beyond warm yellow) */
+      --ok: #047857;
+      --ok-bright: #10b981;
+      --ok-soft: #ecfdf5;
+      --ok-line: rgba(4, 120, 87, 0.22);
+
+      --warn: #a16207;
+      --warn-soft: #fefce8;
+      --warn-line: rgba(161, 98, 7, 0.24);
+
+      /* Single declared optical elevation for elevated hero/console stages */
+      --shadow-float:
+        0 1px 2px rgba(23, 23, 22, 0.03),
+        0 12px 30px -14px rgba(23, 23, 22, 0.08),
+        0 28px 60px -30px rgba(23, 23, 22, 0.08);
+      --shadow-btn:
+        0 1px 2px rgba(23, 23, 22, 0.2),
+        0 8px 18px -10px rgba(23, 23, 22, 0.34);
+
+      --r-sm: 10px;
+      --r-md: 16px;
+      --r-lg: 22px;
+      --r-xl: 28px;
+      --r-pill: 999px;
+
+      --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html {
+      font-size: 16px;
+      scroll-behavior: smooth;
+      background: var(--paper);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+    }
+
+    body {
+      font-family: var(--font-body);
+      font-size: 16px;
+      line-height: 1.7;
+      color: var(--ink);
+      background: var(--paper);
+      overflow-x: clip;
+      caret-color: var(--ink);
+    }
+
+    ::selection { background: var(--hl); color: var(--ink); }
+
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(23, 23, 22, 0.24) transparent;
+    }
+    *::-webkit-scrollbar { width: 7px; height: 7px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb { background: rgba(23, 23, 22, 0.22); border-radius: 999px; }
+
+    a { color: inherit; text-decoration: none; text-underline-offset: 4px; }
+    button { font-family: inherit; }
+    :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 8px; }
+
+    .mono { font-family: var(--font-mono); font-size: 14px; }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    .canvas-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      pointer-events: none;
+      background:
+        radial-gradient(920px 460px at 78% -6%, rgba(255, 226, 138, 0.28), transparent 68%),
+        radial-gradient(720px 360px at 10% 2%, rgba(248, 239, 215, 0.44), transparent 64%),
+        var(--paper);
+    }
+
+    .canvas-grid {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-image:
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+      background-size: 36px 36px;
+      mask-image: radial-gradient(ellipse 84% 62% at 50% 18%, black 18%, transparent 78%);
+      -webkit-mask-image: radial-gradient(ellipse 84% 62% at 50% 18%, black 18%, transparent 78%);
+    }
+
+    /* ==========================================================================
+       Header
+       ========================================================================== */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 254, 250, 0.9);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .progress-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 100%;
+      background: var(--ink);
+      transform-origin: left center;
+      transform: scaleX(0);
+    }
+
+    .header-inner {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 12px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .header-left { display: flex; align-items: center; gap: 18px; min-width: 0; }
+
+    .brand { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--hl);
+      border: 1.5px solid var(--ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink);
+      transition: transform 220ms var(--ease-spring);
+    }
+    .brand:hover .brand-mark { transform: rotate(-4deg) scale(1.05); }
+
+    .brand-name {
+      font-family: var(--font-display);
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+    }
+
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 12px;
+      border-radius: var(--r-pill);
+      background: var(--ok-soft);
+      border: 1px solid var(--ok-line);
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ok);
+      white-space: nowrap;
+    }
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok-bright);
+      flex-shrink: 0;
+    }
+
+    .nav-links { display: flex; align-items: center; gap: 6px; }
+    .nav-link {
+      min-height: 38px;
+      padding: 6px 13px;
+      border-radius: var(--r-sm);
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      transition: background-color 150ms ease, color 150ms ease;
+    }
+    .nav-link:hover { background: var(--surface-soft); color: var(--ink); }
+
+    .header-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+
+    .btn-primary {
+      min-height: 40px;
+      padding: 8px 18px;
+      border-radius: var(--r-sm);
+      border: 1.5px solid var(--ink);
+      background: var(--ink);
+      color: var(--paper);
+      font-size: 14px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      flex-shrink: 0;
+      box-shadow: var(--shadow-btn);
+      transition: background-color 160ms ease, transform 180ms var(--ease-spring);
+    }
+    .btn-primary:hover { background: #2d2d2a; transform: translateY(-1px); }
+    .btn-primary:active { transform: translateY(0); }
+
+    .btn-ghost {
+      min-height: 40px;
+      padding: 8px 15px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: border-color 160ms ease, background-color 160ms ease;
+    }
+    .btn-ghost:hover { border-color: var(--ink); background: var(--surface-soft); }
+
+    /* ==========================================================================
+       Main Stage & Hero
+       ========================================================================== */
+    .stage { max-width: 1140px; margin: 0 auto; padding: 0 28px; }
+
+    .hero {
+      padding: 54px 0 56px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+      gap: 44px;
+      align-items: center;
+    }
+
+    .hero-title {
+      font-family: var(--font-display);
+      font-size: clamp(38px, 5vw, 60px);
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: -0.032em;
+      color: var(--ink);
+      text-wrap: balance;
+      margin-bottom: 20px;
+    }
+
+    .hero-title .serif-em {
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-weight: 400;
+      letter-spacing: -0.005em;
+      font-size: 1.03em;
+      line-height: 1;
+    }
+
+    .hl-mark {
+      display: inline;
+      padding: 0 4px;
+      background-image: linear-gradient(transparent 55%, var(--hl) 55%, var(--hl) 95%, transparent 95%);
+      background-repeat: no-repeat;
+      background-size: 0% 100%;
+      animation: hl-sweep 760ms var(--ease-out-expo) 160ms forwards;
+    }
+
+    @keyframes hl-sweep {
+      from { background-size: 0% 100%; }
+      to { background-size: 100% 100%; }
+    }
+
+    .hero-lead {
+      font-size: 17px;
+      line-height: 1.72;
+      color: var(--ink-2);
+      max-width: 58ch;
+      margin-bottom: 26px;
+    }
+
+    /* Tactile Above-the-Fold Pull Composer (elevation via soft shadow only — no ghost border clash) */
+    .hero-composer {
+      border-radius: var(--r-md);
+      background: var(--surface);
+      box-shadow: var(--shadow-float), 0 0 0 1px var(--line);
+      overflow: hidden;
+      max-width: 620px;
+    }
+
+    .composer-tabs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+
+    .chip-strip { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+
+    .chip-btn {
+      min-height: 34px;
+      padding: 5px 11px;
+      border-radius: var(--r-pill);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+    }
+    .chip-btn:hover { color: var(--ink); background: rgba(23, 23, 22, 0.05); }
+    .chip-btn.active {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--line-strong);
+      font-weight: 600;
+    }
+
+    .composer-cmd-row {
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .composer-code {
+      flex: 1 1 280px;
+      min-width: 0;
+      font-family: var(--font-mono);
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+    .composer-code .prompt { color: var(--ink-3); user-select: none; }
+
+    .copy-pill {
+      min-height: 38px;
+      padding: 6px 15px;
+      border-radius: var(--r-sm);
+      border: 1.5px solid var(--ink);
+      background: var(--hl);
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 160ms var(--ease-spring);
+    }
+    .copy-pill:hover { background: #fbd86c; transform: translateY(-1px); }
+    .copy-pill:active { transform: translateY(0); }
+    .copy-pill[data-copied="1"] { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+
+    .hero-meta-strip {
+      margin-top: 18px;
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 14px;
+      color: var(--ink-3);
+    }
+    .hero-meta-item { display: inline-flex; align-items: center; gap: 7px; }
+
+    /* Hero Breakout Illustration Stage */
+    .hero-art {
+      position: relative;
+      min-height: 390px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+    }
+
+    .hero-art-backdrop {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 82%;
+      border-radius: var(--r-xl);
+      background: var(--illo-bg);
+      border: 1px solid rgba(23, 23, 22, 0.08);
+      overflow: hidden;
+    }
+
+    .halftone-patch {
+      position: absolute;
+      background-image: radial-gradient(circle, rgba(23, 23, 22, 0.16) 1.35px, transparent 1.45px);
+      background-size: 11px 11px;
+      pointer-events: none;
+    }
+
+    .hero-art-img {
+      position: relative;
+      z-index: 2;
+      width: 94%;
+      max-width: 396px;
+      height: auto;
+      display: block;
+      margin-bottom: 12px;
+      filter: drop-shadow(0 12px 24px rgba(23, 23, 22, 0.1));
+      will-change: transform;
+    }
+
+    .art-caption-tag {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      z-index: 3;
+      padding: 6px 12px;
+      border-radius: var(--r-pill);
+      background: rgba(255, 254, 250, 0.94);
+      border: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    /* ==========================================================================
+       Section Rhythm — scroll-margin-top fixes sticky navbar anchor overlap!
+       ========================================================================== */
+    .section {
+      padding: 68px 0 0;
+      scroll-margin-top: 76px;
+    }
+
+    .section-head { max-width: 680px; margin-bottom: 28px; }
+
+    .section-title {
+      font-family: var(--font-display);
+      font-size: clamp(28px, 3.5vw, 38px);
+      font-weight: 700;
+      letter-spacing: -0.028em;
+      line-height: 1.16;
+      color: var(--ink);
+      text-wrap: balance;
+      margin-bottom: 10px;
+    }
+
+    .section-desc {
+      font-size: 16px;
+      line-height: 1.7;
+      color: var(--ink-2);
+      max-width: 62ch;
+    }
+
+    /* ==========================================================================
+       Module 2: Editorial Hairline Step Rail + Living Interactive Simulator
+       ========================================================================== */
+    .step-rail {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 24px;
+    }
+
+    .step-rail-btn {
+      position: relative;
+      border: 0;
+      background: transparent;
+      text-align: left;
+      padding: 20px 22px;
+      border-right: 1px solid var(--line);
+      cursor: pointer;
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      transition: background-color 180ms ease;
+    }
+    .step-rail-btn:first-child { padding-left: 16px; }
+    .step-rail-btn:last-child { border-right: 0; padding-right: 16px; }
+    .step-rail-btn:hover { background: rgba(248, 239, 215, 0.35); }
+    .step-rail-btn.active { background: rgba(255, 226, 138, 0.24); }
+    .step-rail-btn::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2.5px;
+      background: var(--ink);
+      transform-origin: left center;
+      transform: scaleX(0);
+      transition: transform 280ms var(--ease-out-expo);
+    }
+    .step-rail-btn.active::after { transform: scaleX(1); }
+
+    .step-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1.5px solid var(--ink);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+    .step-rail-btn.active .step-badge { background: var(--ink); color: var(--hl); }
+
+    .step-heading {
+      font-family: var(--font-display);
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      line-height: 1.3;
+    }
+    .step-copy { font-size: 14.5px; color: var(--ink-2); margin-top: 4px; line-height: 1.55; }
+
+    /* Interactive Centerpiece Console with Sliding Indicator Pill */
+    .console-stage {
+      border-radius: var(--r-lg);
+      background: var(--surface);
+      box-shadow: var(--shadow-float), 0 0 0 1px var(--line);
+      overflow: hidden;
+    }
+
+    .console-bar {
+      padding: 13px 20px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .mac-chrome { display: inline-flex; align-items: center; gap: 8px; }
+    .mac-chrome i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; }
+
+    .spring-tabs {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: var(--r-sm);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+
+    .tab-slider {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      left: 0;
+      border-radius: 7px;
+      background: var(--ink);
+      z-index: 1;
+      pointer-events: none;
+      transition: transform 280ms var(--ease-out-expo), width 280ms var(--ease-out-expo);
+    }
+
+    .spring-tab {
+      position: relative;
+      z-index: 2;
+      min-height: 36px;
+      padding: 6px 14px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: color 160ms ease;
+    }
+    .spring-tab:hover { color: var(--ink); }
+    .spring-tab.active { color: var(--paper); font-weight: 600; }
+    .spring-tabs.no-slider .spring-tab.active { background: var(--ink); }
+
+    .terminal-view {
+      background: #171716;
+      color: #efefe9;
+      font-family: var(--font-mono);
+      font-size: 14px;
+      line-height: 1.74;
+      padding: 22px 26px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .t-ok { color: #4ade80; }
+    .t-hl { color: #ffe28a; }
+    .t-del { color: #f87171; }
+    .t-dim { color: #909088; }
+
+    .terminal-foot {
+      padding: 13px 24px;
+      background: #20201e;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      color: rgba(255, 255, 255, 0.8);
+      font-size: 14px;
+    }
+
+    .sim-btn {
+      min-height: 38px;
+      padding: 6px 14px;
+      border-radius: var(--r-sm);
+      border: 1px solid rgba(255, 226, 138, 0.45);
+      background: rgba(255, 226, 138, 0.14);
+      color: var(--hl);
+      font-size: 14px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    .sim-btn:hover { background: rgba(255, 226, 138, 0.24); border-color: var(--hl); }
+
+    .qa-stage {
+      padding: 24px 26px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .qa-msg {
+      max-width: 84%;
+      padding: 14px 18px;
+      border-radius: 16px;
+      font-size: 15px;
+      line-height: 1.66;
+      animation: msg-rise 260ms var(--ease-out-expo) both;
+    }
+    .qa-user {
+      align-self: flex-end;
+      background: var(--ink);
+      color: var(--paper);
+      border-bottom-right-radius: 4px;
+    }
+    .qa-ai {
+      align-self: flex-start;
+      background: var(--surface-soft);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-bottom-left-radius: 4px;
+    }
+    .qa-prompts {
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .qa-chip {
+      min-height: 38px;
+      padding: 7px 14px;
+      border-radius: var(--r-pill);
+      border: 1px solid var(--line-strong);
+      background: var(--paper);
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    .qa-chip:hover { background: var(--illo-bg); border-color: var(--ink); }
+    .qa-chip[disabled] { opacity: 0.45; cursor: default; }
+
+    @keyframes msg-rise {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* ==========================================================================
+       Module 3: Asymmetric Stack Architecture (Flagship MySQL + Editorial PHP Trio)
+       ========================================================================== */
+    .section-bar {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+
+    .featured-mysql {
+      position: relative;
+      border-radius: var(--r-lg);
+      background: var(--surface);
+      border: 1.5px solid var(--ink);
+      padding: 28px 30px;
+      margin-bottom: 20px;
+      overflow: hidden;
+      --mx: 50%;
+      --my: 50%;
+      --ma: 0;
+    }
+    .featured-mysql::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: var(--ma);
+      background: radial-gradient(420px circle at var(--mx) var(--my), rgba(255, 226, 138, 0.24), transparent 72%);
+      transition: opacity 220ms ease;
+    }
+
+    .featured-grid {
+      position: relative;
+      z-index: 2;
+      display: grid;
+      grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.92fr);
+      gap: 28px;
+      align-items: center;
+    }
+
+    .featured-pull-bar {
+      position: relative;
+      z-index: 2;
+      margin-top: 22px;
+      padding: 12px 14px 12px 18px;
+      border-radius: var(--r-sm);
+      background: #171716;
+      color: #efefe9;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .featured-pull-bar code {
+      flex: 1 1 280px;
+      min-width: 0;
+      font-family: var(--font-mono);
+      font-size: 14px;
+      overflow-wrap: anywhere;
+    }
+
+    .stack-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: var(--r-pill);
+      font-size: 14px;
+      font-weight: 600;
+      background: var(--surface-soft);
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+    .stack-badge.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
+    .stack-badge.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+    .stack-badge.warm { background: var(--illo-bg); color: var(--ink); border-color: rgba(23, 23, 22, 0.16); }
+
+    .horizon-box {
+      padding: 18px 20px;
+      border-radius: var(--r-md);
+      background: var(--paper);
+      border: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .horizon-bar {
+      position: relative;
+      height: 12px;
+      border-radius: var(--r-pill);
+      background: var(--surface-soft);
+      overflow: hidden;
+      border: 1px solid var(--line);
+    }
+    .horizon-eol { position: absolute; left: 0; top: 0; bottom: 0; width: 28%; background: rgba(23, 23, 22, 0.16); }
+    .horizon-lts { position: absolute; left: 28%; right: 0; top: 0; bottom: 0; background: var(--hl); border-left: 2px solid var(--ink); }
+    .horizon-labels {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 14px;
+      color: var(--ink-2);
+      flex-wrap: wrap;
+    }
+
+    /* 3-Column Editorial PHP Trio with Serif Series Numerals */
+    .php-trio {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .php-card {
+      border-radius: var(--r-md);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 180ms ease, transform 220ms var(--ease-spring);
+    }
+    .php-card:hover { border-color: var(--ink); transform: translateY(-3px); }
+
+    .php-card-banner {
+      padding: 16px 22px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .php-numeral {
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-size: 32px;
+      line-height: 1;
+      color: var(--ink);
+    }
+
+    .php-card-body {
+      padding: 20px 22px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      flex: 1;
+    }
+    .php-card h3 {
+      font-family: var(--font-display);
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.018em;
+    }
+
+    .php-facts {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 12px 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      font-size: 14px;
+      color: var(--ink-2);
+    }
+    .php-tag-box {
+      padding: 10px 12px;
+      border-radius: var(--r-sm);
+      background: var(--surface-soft);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+      line-height: 1.45;
+    }
+
+    .variant-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .var-btn {
+      min-height: 34px;
+      padding: 4px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .var-btn:hover { border-color: var(--ink); color: var(--ink); }
+    .var-btn.active { background: var(--ink); color: var(--paper); border-color: var(--ink); font-weight: 600; }
+
+    /* ==========================================================================
+       Module 4: Balanced Static JSON API + Open Supply Chain Ledger Card
+       (Eliminates tall empty yellow void from Pass 1!)
+       ========================================================================== */
+    .api-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.78fr);
+      gap: 22px;
+      align-items: stretch;
+    }
+
+    .api-card {
+      border-radius: var(--r-lg);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .api-bar {
+      padding: 12px 16px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .api-body {
+      padding: 18px 20px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      flex: 1;
+    }
+    .json-pre {
+      margin: 0;
+      padding: 16px 18px;
+      border-radius: var(--r-sm);
+      background: var(--paper);
+      border: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      line-height: 1.62;
+      color: var(--ink);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 360px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .audit-illo-card {
+      position: relative;
+      border-radius: var(--r-lg);
+      background: var(--illo-bg);
+      border: 1px solid rgba(23, 23, 22, 0.08);
+      padding: 24px 24px 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 16px;
+      overflow: hidden;
+    }
+    .mini-ledger {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 12px 14px;
+      border-radius: var(--r-sm);
+      background: rgba(255, 254, 250, 0.84);
+      border: 1px solid var(--line);
+      font-size: 14px;
+    }
+    .mini-ledger-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      color: var(--ink-2);
+    }
+    .mini-ledger-row strong { color: var(--ink); font-family: var(--font-mono); font-size: 14px; font-weight: 600; }
+
+    .audit-illo-card img {
+      position: relative;
+      z-index: 2;
+      width: 88%;
+      max-width: 264px;
+      height: auto;
+      margin: 0 auto -8px;
+      display: block;
+      filter: drop-shadow(0 8px 16px rgba(23, 23, 22, 0.09));
+    }
+
+    /* ==========================================================================
+       Module 5: Dark Ink Contrast Finale — Balanced Two-Part Verification Column
+       (Eliminates tall empty yellow column above mascot from Pass 1!)
+       ========================================================================== */
+    .dark-finale {
+      border-radius: var(--r-xl);
+      background: #161615;
+      color: #f6f5f0;
+      padding: 40px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.68fr);
+      gap: 32px;
+      align-items: start;
+    }
+
+    .dark-finale h2 {
+      font-family: var(--font-display);
+      font-size: clamp(26px, 3.2vw, 35px);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+      color: #ffffff;
+      margin-bottom: 12px;
+    }
+
+    .dark-finale > div > p {
+      font-size: 15.5px;
+      color: rgba(246, 245, 240, 0.82);
+      line-height: 1.7;
+      max-width: 58ch;
+    }
+
+    .boundary-list {
+      list-style: none;
+      margin: 20px 0 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .boundary-list li {
+      padding: 14px 16px;
+      border-radius: var(--r-sm);
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 14.5px;
+      color: rgba(246, 245, 240, 0.88);
+      line-height: 1.6;
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .boundary-icon {
+      color: var(--hl);
+      margin-top: 3px;
+      flex-shrink: 0;
+    }
+    .boundary-list strong { color: #ffe28a; font-weight: 600; }
+
+    .dark-right-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .seal-card {
+      padding: 18px 20px;
+      border-radius: var(--r-md);
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .seal-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      color: rgba(246, 245, 240, 0.72);
+    }
+    .seal-row strong {
+      font-family: var(--font-mono);
+      font-size: 14px;
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .dark-illo-frame {
+      position: relative;
+      border-radius: var(--r-lg);
+      background: var(--illo-bg);
+      overflow: hidden;
+      padding: 20px 18px 0;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+    }
+    .dark-illo-frame img {
+      position: relative;
+      z-index: 2;
+      width: 96%;
+      max-width: 300px;
+      height: auto;
+      margin-bottom: -6px;
+      display: block;
+      filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.14));
+    }
+
+    .btn-warm {
+      min-height: 42px;
+      padding: 9px 20px;
+      border-radius: var(--r-sm);
+      border: 1.5px solid var(--hl);
+      background: var(--hl);
+      color: var(--ink);
+      font-size: 14.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      transition: background-color 150ms ease, transform 160ms var(--ease-spring);
+    }
+    .btn-warm:hover { background: #fbd86c; transform: translateY(-1px); }
+
+    .btn-dark-outline {
+      min-height: 42px;
+      padding: 9px 18px;
+      border-radius: var(--r-sm);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: transparent;
+      color: #ffffff;
+      font-size: 14.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: border-color 150ms ease, background-color 150ms ease;
+    }
+    .btn-dark-outline:hover { border-color: #ffffff; background: rgba(255, 255, 255, 0.08); }
+
+    /* ==========================================================================
+       Footer
+       ========================================================================== */
+    .site-footer {
+      margin-top: 64px;
+      padding: 32px 0 48px;
+      border-top: 1px solid var(--line);
+    }
+
+    .footer-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      flex-wrap: wrap;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink-2);
+    }
+    .footer-links a:hover { color: var(--ink); text-decoration: underline; }
+
+    .footer-legal {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 14px;
+      color: var(--ink-3);
+      line-height: 1.65;
+    }
+
+    /* Visible-first settle animation (NEVER blank white screen on tall mobile!) */
+    [data-settle] {
+      opacity: 1;
+      transform: translateY(0);
+      transition: transform 420ms var(--ease-out-expo), opacity 420ms var(--ease-out-expo);
+    }
+    .js-motion [data-settle]:not(.is-visible) {
+      opacity: 0.92;
+      transform: translateY(10px);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .hl-mark { animation: none; background-size: 100% 100%; }
+      .js-motion [data-settle]:not(.is-visible) { opacity: 1; transform: none; }
+      .qa-msg { animation: none; }
+      .tab-slider { transition: none; }
+      * { scroll-behavior: auto !important; }
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 980px) {
+      .hero { grid-template-columns: minmax(0, 1fr); gap: 32px; padding: 38px 0 44px; }
+      .hero-art { min-height: 290px; }
+      .featured-grid, .api-split, .dark-finale { grid-template-columns: minmax(0, 1fr); }
+      .php-trio { grid-template-columns: minmax(0, 1fr); }
+      .step-rail { grid-template-columns: minmax(0, 1fr); }
+      .step-rail-btn {
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+        padding: 16px 12px;
+      }
+      .step-rail-btn:first-child, .step-rail-btn:last-child { padding-left: 12px; padding-right: 12px; }
+      .step-rail-btn:last-child { border-bottom: 0; }
+      .nav-links, .live-pill { display: none; }
+    }
+
+    @media (max-width: 600px) {
+      .stage, .header-inner { padding-left: 18px; padding-right: 18px; }
+      .section { padding-top: 52px; }
+      .featured-mysql, .dark-finale { padding: 22px 18px; }
+      .terminal-view, .qa-stage { padding: 18px; }
+      .qa-msg { max-width: 95%; }
+      .chip-btn { padding: 5px 8px; }
+      .hide-xs { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="canvas-backdrop" aria-hidden="true"></div>
+  <div class="canvas-grid" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-left">
+        <a href="#top" class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="6.5" rx="2"/>
+              <rect x="3" y="13.5" width="18" height="6.5" rx="2"/>
+              <circle cx="7.5" cy="7.25" r="1.2" fill="currentColor"/>
+              <circle cx="7.5" cy="16.75" r="1.2" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="brand-name">OpenELS</span>
+        </a>
+        <span class="live-pill">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span class="tabular" id="live-snapshot-label">Snapshot 2026-12-14</span>
+        </span>
+      </div>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#walkthrough" class="nav-link">Drop-In Demo</a>
+        <a href="#stacks" class="nav-link">4 Stacks</a>
+        <a href="#api" class="nav-link">JSON API</a>
+        <a href="#boundaries" class="nav-link">Boundaries</a>
+      </nav>
+
+      <div class="header-right">
+        <a href="./zh/" class="btn-ghost" lang="zh-CN" hreflang="zh-CN" title="切换到中文版">中文</a>
+        <a href="https://github.com/open-els/openels" target="_blank" rel="noopener noreferrer" class="btn-primary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.09.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+    <div class="progress-track" aria-hidden="true"><div class="progress-fill" id="progress-fill"></div></div>
+  </header>
+
+  <main id="top" class="stage">
+    <!-- Module 1: Monumental Asymmetric Hero -->
+    <section class="hero">
+      <div>
+        <h1 class="hero-title">
+          Keep legacy MySQL&nbsp;8.0 and PHP containers <span class="serif-em">patched</span> <span class="hl-mark">in the open.</span>
+        </h1>
+        <p class="hero-lead">
+          Official Docker tags stop receiving security fixes the day a branch reaches EOL. OpenELS rebuilds MySQL&nbsp;8.0 and PHP&nbsp;7.4–8.1 strictly from public Ubuntu&nbsp;LTS and <span class="mono">remicollet/php-src-security</span> backports—signed keyless on GHCR with zero paywalls.
+        </p>
+
+        <div class="hero-composer" aria-label="Quick pull command generator">
+          <div class="composer-tabs">
+            <div class="chip-strip" id="hero-stack-chips" role="tablist" aria-label="Select stack for quick pull"></div>
+            <span class="mono tabular" id="hero-cve-tag" style="color:var(--ok); font-weight:600;">101 CVEs</span>
+          </div>
+          <div class="composer-cmd-row">
+            <div class="composer-code" id="hero-pull-code"></div>
+            <button type="button" class="copy-pill" id="hero-copy-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>Copy</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="hero-meta-strip">
+          <span class="hero-meta-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Native <span class="mono">amd64</span> &amp; <span class="mono">arm64</span></span>
+          </span>
+          <span class="hero-meta-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Sigstore Cosign + SPDX + OpenVEX</span>
+          </span>
+          <span class="hero-meta-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>3-year source archive</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="hero-art" id="hero-art-stage">
+        <div class="hero-art-backdrop">
+          <div class="halftone-patch" id="hero-dots" style="width:128px; height:128px; bottom:14px; left:14px;"></div>
+          <span class="art-caption-tag">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span class="tabular">9/9 CI Gates</span>
+          </span>
+        </div>
+        <img id="hero-art-img" class="hero-art-img" src="./assets/hero-containers.webp" width="720" height="650" decoding="async" fetchpriority="high" alt="Stick-figure DevOps engineer holding a wrench beside stacked database and code shipping containers with a warm-yellow Border Collie companion" />
+      </div>
+    </section>
+
+    <!-- Module 2: Editorial Hairline Step Rail + Interactive Simulator -->
+    <section id="walkthrough" class="section" data-settle>
+      <div class="section-head">
+        <h2 class="section-title">One line in Compose, verified before it starts</h2>
+        <p class="section-desc">
+          Keep your data volumes, official environment variables, and PHP extension scripts. Every release passes native dual-arch checks before promotion.
+        </p>
+      </div>
+
+      <div class="step-rail" role="tablist" aria-label="Three adoption steps">
+        <button type="button" class="step-rail-btn active" data-step-tab="mysql" role="tab" aria-selected="true">
+          <span class="step-badge">01</span>
+          <div>
+            <div class="step-heading">Swap one image line</div>
+            <div class="step-copy">Pin an immutable GHCR tag for MySQL&nbsp;8.0 or PHP&nbsp;7.4–8.1.</div>
+          </div>
+        </button>
+        <button type="button" class="step-rail-btn" data-step-tab="cosign" role="tab" aria-selected="false">
+          <span class="step-badge">02</span>
+          <div>
+            <div class="step-heading">Verify OIDC provenance</div>
+            <div class="step-copy">Confirm GitHub main workflow signature, SPDX SBOM, and OpenVEX.</div>
+          </div>
+        </button>
+        <button type="button" class="step-rail-btn" data-step-tab="qa" role="tab" aria-selected="false">
+          <span class="step-badge">03</span>
+          <div>
+            <div class="step-heading">Keep live volumes safe</div>
+            <div class="step-copy">UID 999 preserved; accidental 5.7 upgrades and foreign chowns refused.</div>
+          </div>
+        </button>
+      </div>
+
+      <div class="console-stage">
+        <div class="console-bar">
+          <div class="mac-chrome" aria-hidden="true">
+            <i style="background:#ff5f57"></i>
+            <i style="background:#ffbd2e"></i>
+            <i style="background:#28c840"></i>
+            <span class="mono" style="margin-left:6px; color:var(--ink-3);">openels-dropin-walkthrough</span>
+          </div>
+          <div class="spring-tabs" id="console-tabs" role="tablist" aria-label="Console view">
+            <span class="tab-slider" id="console-tab-slider" aria-hidden="true"></span>
+            <button type="button" class="spring-tab active" data-console-tab="mysql" role="tab" aria-selected="true">MySQL 8.0 Swap</button>
+            <button type="button" class="spring-tab" data-console-tab="php" role="tab" aria-selected="false">PHP 7.4 Swap</button>
+            <button type="button" class="spring-tab" data-console-tab="cosign" role="tab" aria-selected="false">Verify Cosign</button>
+            <button type="button" class="spring-tab" data-console-tab="qa" role="tab" aria-selected="false">SRE Q&amp;A</button>
+          </div>
+        </div>
+        <div id="console-body"></div>
+      </div>
+    </section>
+
+    <!-- Module 3: Asymmetric 4-Stack Showcase -->
+    <section id="stacks" class="section" data-settle>
+      <div class="section-bar">
+        <div class="section-head" style="margin-bottom:0;">
+          <h2 class="section-title">Four maintained series, <span class="hl-mark">10 immutable tags</span></h2>
+          <p class="section-desc">Zero cross-major <span class="mono">latest</span> tags. Pin immutable release tags in production or track a series branch.</p>
+        </div>
+        <div class="spring-tabs no-slider" id="tag-mode-switch" role="group" aria-label="Tag precision">
+          <button type="button" class="spring-tab active" data-tag-mode="immutable">Immutable Tag</button>
+          <button type="button" class="spring-tab" data-tag-mode="floating">Floating Series</button>
+        </div>
+      </div>
+
+      <article class="featured-mysql" id="featured-mysql"></article>
+      <div class="php-trio" id="php-trio"></div>
+    </section>
+
+    <!-- Module 4: Machine-Readable Static JSON API + Balanced Build Ledger & Artwork -->
+    <section id="api" class="section" data-settle>
+      <div class="section-head">
+        <h2 class="section-title">Machine-readable metadata for CI and security audits</h2>
+        <p class="section-desc">Query pinned tags, upstream commit SHAs, and CVE counts directly from static JSON—no API tokens, no rate-limit paywalls.</p>
+      </div>
+
+      <div class="api-split">
+        <div class="api-card">
+          <div class="api-bar">
+            <div class="chip-strip" id="api-tabs"></div>
+            <button type="button" class="copy-pill" id="api-copy-btn" style="min-height:34px; padding:4px 12px;">Copy curl</button>
+          </div>
+          <div class="api-body">
+            <div id="api-meta-line" style="font-size:14.5px; color:var(--ink-2);"></div>
+            <pre class="json-pre" id="api-json-pre"></pre>
+          </div>
+        </div>
+
+        <aside class="audit-illo-card">
+          <div class="halftone-patch" style="width:110px; height:110px; top:14px; right:14px;"></div>
+          <div style="position:relative; z-index:2;">
+            <h3 style="font-family:var(--font-display); font-size:21px; font-weight:700; letter-spacing:-0.02em; line-height:1.25;">Every recipe, hash, and test log lives in Git</h3>
+            <p style="font-size:14.5px; color:var(--ink-2); margin-top:6px;">Deterministic builds verified on native dual-arch runners before publication.</p>
+          </div>
+          <div class="mini-ledger">
+            <div class="mini-ledger-row"><span>APT Snapshot</span><strong class="tabular" id="ledger-snapshot-val">20261214T120000Z</strong></div>
+            <div class="mini-ledger-row"><span>Architectures</span><strong>amd64 · arm64</strong></div>
+            <div class="mini-ledger-row"><span>Source Offer</span><strong>3 years (GPL / PHP)</strong></div>
+          </div>
+          <img src="./assets/pipeline-desk.webp" width="712" height="683" loading="lazy" decoding="async" alt="Stick-figure engineer at minimalist terminal desk with Border Collie checking build verification results" />
+        </aside>
+      </div>
+    </section>
+
+    <!-- Module 5: Dark Ink Contrast Finale — Balanced Two-Part Verification Column -->
+    <section id="boundaries" class="section" data-settle>
+      <div class="dark-finale">
+        <div>
+          <h2>What is verified, and where the exact boundaries sit</h2>
+          <p>
+            Every published tag is signed only after manual maintainer approval on <span class="mono" style="color:#ffe28a;">release.yml@refs/heads/main</span>. Before generating OpenVEX&nbsp;v0.2.0, CI verifies that evaluated upstream commits match the pinned recipe—failing closed instead of publishing stale claims.
+          </p>
+
+          <ul class="boundary-list">
+            <li>
+              <svg class="boundary-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span><strong>MySQL 8.0 Compat safety stops:</strong> refuses irreversible MySQL&nbsp;&le;&nbsp;5.7 data-dictionary upgrades unless <span class="mono">OPENELS_ALLOW_LEGACY_UPGRADE=1</span>, and never runs blind recursive <span class="mono">chown</span> on foreign volumes (e.g. Oracle UID&nbsp;27) unless <span class="mono">OPENELS_CHOWN_EXISTING_DATADIR=1</span>.</span>
+            </li>
+            <li>
+              <svg class="boundary-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <span><strong>PHP 7.4 &amp; 8.0 OpenSSL 3.0 boundary:</strong> both run one maintained Debian&nbsp;12 OpenSSL&nbsp;3.0 ABI using 2 SHA-256-locked Debian Salsa patches (<span class="mono">--fuzz=0</span>). Standard EC keygen and ECDSA work; raw EC parameter import (<span class="mono">ecc.phpt</span>) is not backported, and <span class="mono">bug-79589</span> sets <span class="mono">SSL_OP_IGNORE_UNEXPECTED_EOF</span>.</span>
+            </li>
+            <li>
+              <svg class="boundary-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+              <span><strong>Zero commercial redistribution:</strong> no Percona commercial repos, no Ubuntu Pro ESM private packages, no cross-major <span class="mono">latest</span> tags. Corresponding source tarballs stay archived for 3 years.</span>
+            </li>
+          </ul>
+
+          <div style="display:flex; gap:12px; flex-wrap:wrap;">
+            <a href="https://github.com/open-els/openels" target="_blank" rel="noopener noreferrer" class="btn-warm">Inspect Recipes on GitHub →</a>
+            <a href="https://github.com/open-els/openels/blob/main/docs/LEGAL_AND_COMPLIANCE.md" target="_blank" rel="noopener noreferrer" class="btn-dark-outline">Legal &amp; Compliance</a>
+          </div>
+        </div>
+
+        <div class="dark-right-stack">
+          <div class="seal-card" aria-label="Release attestation summary">
+            <div class="seal-row"><span>Signing Mode</span><strong>Keyless OIDC</strong></div>
+            <div class="seal-row"><span>Allowed Ref</span><strong>refs/heads/main</strong></div>
+            <div class="seal-row"><span>SBOM + VEX</span><strong>SPDX 2.3 · OpenVEX</strong></div>
+            <div class="seal-row"><span>Private Repos</span><strong style="color:#4ade80;">None (0)</strong></div>
+          </div>
+
+          <div class="dark-illo-frame">
+            <div class="halftone-patch" style="width:96px; height:96px; top:14px; left:14px;"></div>
+            <img src="./assets/verify-shield.webp" width="720" height="510" loading="lazy" decoding="async" alt="Stick-figure security engineer with magnifying glass and Border Collie checking cryptographic verification shield on server crate" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <div class="footer-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="6.5" rx="2"/>
+              <rect x="3" y="13.5" width="18" height="6.5" rx="2"/>
+            </svg>
+          </span>
+          <span class="brand-name">OpenELS</span>
+          <span class="mono" style="color:var(--ink-3); margin-left:6px;">openels.org</span>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/open-els/openels" target="_blank" rel="noopener noreferrer">Repository</a>
+          <a href="https://github.com/open-els/openels/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/open-els/openels/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security Policy</a>
+          <a href="https://github.com/open-els/openels/blob/main/docs/LEGAL_AND_COMPLIANCE.md" target="_blank" rel="noopener noreferrer">Legal</a>
+          <a href="https://github.com/open-els/openels/blob/main/docs/PHASE2_4_MULTI_ELS_PLAN.md" target="_blank" rel="noopener noreferrer">Roadmap</a>
+          <a href="./zh/" lang="zh-CN" hreflang="zh-CN">中文版</a>
+        </div>
+      </div>
+      <div class="footer-legal">
+        <p id="footer-non-affil"></p>
+        <p id="footer-php6"></p>
+      </div>
+    </footer>
+  </main>
+
+  <script src="./assets/openels-data.js"></script>
+  <script src="./assets/oil-motion-engine.js"></script>
+  <script>
+    (() => {
+      const D = window.OPENELS_DATA;
+      const M = window.OilMotion;
+
+      const state = {
+        heroStackId: D.stacks[0].id,
+        consoleTab: 'mysql',
+        tagMode: 'immutable',
+        phpVars: { 'php-8.1': 'fpm', 'php-8.0': 'fpm', 'php-7.4': 'fpm' },
+        apiIndex: 0,
+        cosignSimTimers: [],
+        qaAsked: []
+      };
+
+      const COPY_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+      const CHECK_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+
+      function tactileCopy(btn, text, idleLabel) {
+        navigator.clipboard?.writeText(text).catch(() => {});
+        btn.dataset.copied = '1';
+        btn.innerHTML = `${CHECK_ICON}<span>Copied</span>`;
+        window.setTimeout(() => {
+          delete btn.dataset.copied;
+          btn.innerHTML = `${COPY_ICON}<span>${idleLabel}</span>`;
+        }, 1600);
+      }
+
+      // Visible-first subtle settle observer (zero blank-screen risk on mobile)
+      if (!M.prefersReducedMotion() && typeof IntersectionObserver !== 'undefined') {
+        document.documentElement.classList.add('js-motion');
+        const io = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) {
+                entry.target.classList.add('is-visible');
+                io.unobserve(entry.target);
+              }
+            });
+          },
+          { threshold: 0.01, rootMargin: '80px 0px' }
+        );
+        document.querySelectorAll('[data-settle]').forEach((el) => io.observe(el));
+      }
+
+      // 1. Authored scroll progress + 2-layer smoothDamp hero illustration depth
+      const progressFill = document.getElementById('progress-fill');
+      const heroImg = document.getElementById('hero-art-img');
+      const heroDots = document.getElementById('hero-dots');
+
+      const scrollSpring = M.createSpringValue({
+        initial: 0,
+        smoothTime: 0.1,
+        onUpdate: (p) => {
+          const clamped = M.clamp(p, 0, 1);
+          progressFill.style.transform = `scaleX(${clamped})`;
+          if (!M.prefersReducedMotion() && heroImg) {
+            const heroP = M.clamp(clamped * 4.5, 0, 1);
+            heroImg.style.transform = `translate3d(0, ${(-14 * heroP).toFixed(2)}px, 0)`;
+            if (heroDots) heroDots.style.transform = `translate3d(0, ${(10 * heroP).toFixed(2)}px, 0)`;
+          }
+        }
+      });
+
+      const onScroll = () => {
+        const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        scrollSpring.set(window.scrollY / max);
+      };
+      window.addEventListener('scroll', onScroll, { passive: true });
+      onScroll();
+
+      // Sliding indicator pill helper for Console tabs
+      function updateConsoleSlider() {
+        const wrap = document.getElementById('console-tabs');
+        const slider = document.getElementById('console-tab-slider');
+        const activeBtn = wrap.querySelector('.spring-tab.active');
+        if (!wrap || !slider || !activeBtn) return;
+        // Disable slider cleanly if wrapped onto multiple rows on ultra-narrow viewports
+        const buttons = Array.from(wrap.querySelectorAll('.spring-tab'));
+        const wrapped = buttons.some((b) => Math.abs(b.offsetTop - buttons[0].offsetTop) > 4);
+        if (wrapped) {
+          wrap.classList.add('no-slider');
+          slider.style.display = 'none';
+          return;
+        }
+        wrap.classList.remove('no-slider');
+        slider.style.display = 'block';
+        slider.style.width = `${activeBtn.offsetWidth}px`;
+        slider.style.transform = `translate3d(${activeBtn.offsetLeft}px, 0, 0)`;
+      }
+      window.addEventListener('resize', updateConsoleSlider, { passive: true });
+
+      // 2. Hero Quick Pull Composer
+      function renderHeroComposer() {
+        const chips = document.getElementById('hero-stack-chips');
+        chips.innerHTML = D.stacks.map((s) => `
+          <button type="button" class="chip-btn ${s.id === state.heroStackId ? 'active' : ''}" data-hs="${s.id}" role="tab" aria-selected="${s.id === state.heroStackId}">${s.shortName}</button>
+        `).join('');
+
+        chips.querySelectorAll('[data-hs]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.heroStackId = btn.dataset.hs;
+            renderHeroComposer();
+          });
+        });
+
+        const s = D.stacks.find((x) => x.id === state.heroStackId) || D.stacks[0];
+        const v = s.variants[0];
+        const ref = `${s.repository}:${v.immutableTag}`;
+        document.getElementById('hero-cve-tag').textContent = s.cveMetricLabel;
+        document.getElementById('hero-pull-code').innerHTML = `<span class="prompt">$ </span>docker pull ${ref}`;
+        document.getElementById('hero-copy-btn').onclick = (e) => tactileCopy(e.currentTarget, `docker pull ${ref}`, 'Copy');
+      }
+
+      // 3. Interactive Drop-In & Cosign Simulator Console
+      function clearSimTimers() {
+        state.cosignSimTimers.forEach((id) => window.clearTimeout(id));
+        state.cosignSimTimers = [];
+      }
+
+      const QA_FOLLOWUPS = [
+        {
+          id: 'uid27',
+          q: 'What if our MySQL volume has Oracle UID 27?',
+          a: 'OpenELS MySQL 8.0 keeps UID/GID 999:999 and refuses to run blind recursive chown on foreign-owned volumes. Pass OPENELS_CHOWN_EXISTING_DATADIR=1 only when you explicitly want ownership migrated.'
+        },
+        {
+          id: 'pecl',
+          q: 'Does PHP 7.4 work with OpenSSL 3 and PECL Redis?',
+          a: 'Yes. All PHP 7.4/8.0/8.1 variants run on one Debian 12 Bookworm OpenSSL 3.0 ABI with official docker-php-ext-install and pecl scripts intact. Standard EC keygen & ECDSA work; only raw EC param import (ecc.phpt) is not backported.'
+        },
+        {
+          id: 'ci',
+          q: 'How do we pin and audit releases in CI?',
+          a: 'Fetch https://openels.org/api/v1/catalog.json for immutable tags, verify the image with cosign bound to release.yml@refs/heads/main, and inspect attached spdxjson + openvex attestations.'
+        }
+      ];
+
+      function syncStepRail() {
+        const map = { mysql: 'mysql', php: 'mysql', cosign: 'cosign', qa: 'qa' };
+        const activeStep = map[state.consoleTab] || 'mysql';
+        document.querySelectorAll('[data-step-tab]').forEach((b) => {
+          const on = b.dataset.stepTab === activeStep;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        document.querySelectorAll('[data-console-tab]').forEach((b) => {
+          const on = b.dataset.consoleTab === state.consoleTab;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        requestAnimationFrame(updateConsoleSlider);
+      }
+
+      function renderConsole() {
+        clearSimTimers();
+        syncStepRail();
+        const body = document.getElementById('console-body');
+
+        if (state.consoleTab === 'mysql') {
+          const s = D.stacks[0];
+          const ref = `${s.repository}:${s.variants[0].immutableTag}`;
+          const cmd = `docker pull ${ref}`;
+          body.innerHTML = `
+            <div class="terminal-view"><span class="t-dim"># docker-compose.yml — drop-in replacement for EOL mysql:8.0.46</span>
+services:
+  db:
+<span class="t-del">-   image: mysql:8.0.46</span>
+<span class="t-ok">+   image: ${ref}</span>
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_root
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+<span class="t-ok">✓ Preserved:</span> <span class="t-hl">UID/GID 999:999 · 8 official env vars · 6 initdb.d formats</span>
+<span class="t-ok">✓ Backed by:</span> Canonical Ubuntu 24.04 LTS noble/main (101 post-EOL CVEs · through 2029-06)</div>
+            <div class="terminal-foot">
+              <span>Immutable multi-arch manifest (<span class="mono">linux/amd64</span> + <span class="mono">linux/arm64</span>)</span>
+              <button type="button" class="copy-pill" id="con-copy-btn">${COPY_ICON}<span>Copy pull</span></button>
+            </div>
+          `;
+          document.getElementById('con-copy-btn').onclick = (e) => tactileCopy(e.currentTarget, cmd, 'Copy pull');
+        } else if (state.consoleTab === 'php') {
+          const s = D.stacks[3];
+          const ref = `${s.repository}:${s.variants[0].immutableTag}`;
+          const cmd = `docker pull ${ref}`;
+          body.innerHTML = `
+            <div class="terminal-view"><span class="t-dim"># Dockerfile — replace EOL Debian Bullseye php:7.4-fpm</span>
+<span class="t-del">- FROM php:7.4-fpm</span>
+<span class="t-ok">+ FROM ${ref}</span>
+
+<span class="t-dim"># Official helper scripts continue working on Debian 12 OpenSSL 3.0</span>
+RUN docker-php-ext-install pdo_mysql opcache intl \\
+ && pecl install redis \\
+ && docker-php-ext-enable redis
+
+<span class="t-ok">✓ Upstream:</span> <span class="t-hl">remicollet/php-src-security (65 GHSAs / 79 CVEs) + 2 SHA256 Salsa patches</span></div>
+            <div class="terminal-foot">
+              <span>Variants published: <span class="mono">cli</span> · <span class="mono">fpm</span> · <span class="mono">apache</span> (PHP License 3.01 Clause 4 &amp; 6)</span>
+              <button type="button" class="copy-pill" id="con-copy-btn">${COPY_ICON}<span>Copy pull</span></button>
+            </div>
+          `;
+          document.getElementById('con-copy-btn').onclick = (e) => tactileCopy(e.currentTarget, cmd, 'Copy pull');
+        } else if (state.consoleTab === 'cosign') {
+          const ref = `${D.stacks[0].repository}:${D.stacks[0].variants[0].immutableTag}`;
+          const verifyCmd = `cosign verify \\\n  --certificate-oidc-issuer "${D.oidcIssuer}" \\\n  --certificate-identity-regexp "${D.oidcIdentityRegex}" \\\n  ${ref}`;
+          const simLines = [
+            `<span class="t-dim"># Keyless Sigstore OIDC verification (bound to release.yml@refs/heads/main)</span>`,
+            `$ ${verifyCmd}`,
+            ``,
+            `<span class="t-ok">✓</span> Certificate OIDC issuer matched: <span class="t-hl">${D.oidcIssuer}</span>`,
+            `<span class="t-ok">✓</span> Workflow identity matched: <span class="t-hl">open-els/openels/.github/workflows/release.yml@refs/heads/main</span>`,
+            `<span class="t-ok">✓</span> Transparency log (Rekor) entry verified`,
+            `<span class="t-ok">✓</span> Attached SPDX 2.3 SBOM &amp; recipe-pinned OpenVEX v0.2.0 verified (101 CVEs tracked)`
+          ];
+
+          body.innerHTML = `
+            <div class="terminal-view" id="cosign-term">${simLines.join('\n')}</div>
+            <div class="terminal-foot">
+              <button type="button" class="sim-btn" id="replay-cosign-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                <span>Replay Verification Trace</span>
+              </button>
+              <button type="button" class="copy-pill" id="con-copy-btn">${COPY_ICON}<span>Copy cosign</span></button>
+            </div>
+          `;
+          document.getElementById('con-copy-btn').onclick = (e) => tactileCopy(e.currentTarget, verifyCmd, 'Copy cosign');
+          document.getElementById('replay-cosign-btn').onclick = () => {
+            clearSimTimers();
+            const term = document.getElementById('cosign-term');
+            if (M.prefersReducedMotion()) {
+              term.innerHTML = simLines.join('\n');
+              return;
+            }
+            term.innerHTML = simLines.slice(0, 2).join('\n') + '\n\n<span class="t-dim">Checking Fulcio OIDC certificate and Rekor log…</span>';
+            [3, 4, 5, 6].forEach((idx, step) => {
+              const tid = window.setTimeout(() => {
+                term.innerHTML = simLines.slice(0, idx + 1).join('\n');
+              }, (step + 1) * 260);
+              state.cosignSimTimers.push(tid);
+            });
+          };
+        } else {
+          const askedHtml = state.qaAsked.map((qid) => {
+            const item = QA_FOLLOWUPS.find((x) => x.id === qid);
+            return item ? `<div class="qa-msg qa-user">${item.q}</div><div class="qa-msg qa-ai">${item.a}</div>` : '';
+          }).join('');
+
+          body.innerHTML = `
+            <div class="qa-stage">
+              <div class="qa-msg qa-user">We still run WordPress on PHP 7.4 and MySQL 8.0. Will switching to OpenELS lock us into a commercial repo later?</div>
+              <div class="qa-msg qa-ai"><strong>No paid tiers, ever.</strong> Every build comes strictly from public Ubuntu 24.04 LTS security updates (Standard Support through 2029-06) or <span class="mono">remicollet/php-src-security</span>, with source tarballs archived for 3 years.</div>
+              ${askedHtml}
+              <div class="qa-prompts">
+                <span style="font-size:14px; color:var(--ink-3); font-weight:500;">Ask a real follow-up:</span>
+                ${QA_FOLLOWUPS.map((f) => `
+                  <button type="button" class="qa-chip" data-qa-id="${f.id}" ${state.qaAsked.includes(f.id) ? 'disabled' : ''}>${f.q}</button>
+                `).join('')}
+              </div>
+            </div>
+          `;
+          body.querySelectorAll('[data-qa-id]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const id = btn.dataset.qaId;
+              if (!state.qaAsked.includes(id)) {
+                state.qaAsked.push(id);
+                renderConsole();
+              }
+            });
+          });
+        }
+      }
+
+      document.querySelectorAll('[data-console-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => { state.consoleTab = btn.dataset.consoleTab; renderConsole(); });
+      });
+
+      document.querySelectorAll('[data-step-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => { state.consoleTab = btn.dataset.stepTab; renderConsole(); });
+      });
+
+      // 4. Asymmetric Stack Showcase
+      function renderStacks() {
+        const m = D.stacks[0];
+        const mv = m.variants[0];
+        const mTag = state.tagMode === 'immutable' ? mv.immutableTag : mv.floatingTag;
+        const mRef = `${m.repository}:${mTag}`;
+
+        const featured = document.getElementById('featured-mysql');
+        featured.innerHTML = `
+          <div class="featured-grid">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <span class="stack-badge warm">Flagship Database</span>
+                <span class="stack-badge ok tabular">101 Post-EOL CVEs</span>
+                <span class="stack-badge mono">${m.license}</span>
+              </div>
+              <h3 style="font-family:var(--font-display); font-size:28px; font-weight:700; letter-spacing:-0.025em; line-height:1.2;">${m.name}</h3>
+              <p style="font-size:15.5px; color:var(--ink-2); margin-top:8px; max-width:52ch;">
+                Built from ${m.upstreamProvider} on <span class="mono">ubuntu:24.04</span>. Keeps official UID/GID <span class="mono">999:999</span>, all 8 <span class="mono">*_FILE</span> env vars, and all 6 <span class="mono">initdb.d</span> formats.
+              </p>
+            </div>
+
+            <div class="horizon-box">
+              <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap;">
+                <strong style="font-size:15px;">Ubuntu 24.04 LTS Support Horizon</strong>
+                <a href="${m.upstreamRefUrl}" target="_blank" rel="noopener noreferrer" class="mono" style="text-decoration:underline;">Canonical Changelog ↗</a>
+              </div>
+              <div class="horizon-bar" aria-label="Support timeline from Oracle EOL April 2026 to Canonical Ubuntu 24.04 LTS June 2029">
+                <div class="horizon-eol"></div>
+                <div class="horizon-lts"></div>
+              </div>
+              <div class="horizon-labels tabular">
+                <span>Oracle EOL · 2026-04</span>
+                <span style="font-weight:700; color:var(--ink);">Ubuntu 24.04 LTS → 2029-06</span>
+              </div>
+              <div style="font-size:14px; color:var(--ink-2);">
+                Package: <span class="mono">${m.upstreamVersion}</span> · Snapshot <span class="mono tabular">${m.aptSnapshot}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="featured-pull-bar">
+            <code><span style="color:#909088;">$ </span>docker pull ${mRef}</code>
+            <button type="button" class="copy-pill" data-copy-ref="docker pull ${mRef}">${COPY_ICON}<span>Copy pull</span></button>
+          </div>
+        `;
+
+        if (!featured.dataset.spotBound && !M.prefersReducedMotion() && window.matchMedia('(pointer: fine)').matches) {
+          featured.dataset.spotBound = '1';
+          const fx = M.createSpringValue({ initial: 50, smoothTime: 0.1, onUpdate: (val) => featured.style.setProperty('--mx', `${val.toFixed(1)}%`) });
+          const fy = M.createSpringValue({ initial: 50, smoothTime: 0.1, onUpdate: (val) => featured.style.setProperty('--my', `${val.toFixed(1)}%`) });
+          featured.addEventListener('pointermove', (e) => {
+            const r = featured.getBoundingClientRect();
+            fx.set(((e.clientX - r.left) / Math.max(1, r.width)) * 100);
+            fy.set(((e.clientY - r.top) / Math.max(1, r.height)) * 100);
+            featured.style.setProperty('--ma', '1');
+          });
+          featured.addEventListener('pointerleave', () => featured.style.setProperty('--ma', '0'));
+        }
+
+        const trio = document.getElementById('php-trio');
+        trio.innerHTML = D.stacks.slice(1).map((s) => {
+          const varId = state.phpVars[s.id] || s.variants[0].id;
+          const v = s.variants.find((x) => x.id === varId) || s.variants[0];
+          const tag = state.tagMode === 'immutable' ? v.immutableTag : v.floatingTag;
+          const ref = `${s.repository}:${tag}`;
+          const tlsBadge = s.openssl3Native
+            ? `<span class="stack-badge ok">Native OpenSSL 3</span>`
+            : `<span class="stack-badge warn">2 Salsa Patches</span>`;
+          return `
+            <article class="php-card">
+              <div class="php-card-banner">
+                <span class="php-numeral">PHP ${s.series}</span>
+                ${tlsBadge}
+              </div>
+              <div class="php-card-body">
+                <h3>${s.name}</h3>
+                <div class="php-facts">
+                  <div class="tabular"><strong>Patches:</strong> ${s.cveMetricLabel}</div>
+                  <div><strong>Base OS:</strong> <span class="mono">debian:bookworm-slim</span></div>
+                  <div><strong>Upstream:</strong> <a href="${s.upstreamRefUrl}" target="_blank" rel="noopener noreferrer" class="mono" style="text-decoration:underline;">${s.upstreamRefLabel} ↗</a></div>
+                </div>
+                <div class="variant-strip" role="group" aria-label="${s.shortName} variants">
+                  ${s.variants.map((item) => `
+                    <button type="button" class="var-btn ${item.id === v.id ? 'active' : ''}" data-pvar="${s.id}:${item.id}">${item.label}</button>
+                  `).join('')}
+                </div>
+                <div class="php-tag-box">${tag}</div>
+                <div style="margin-top:auto; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                  <span class="mono" style="color:var(--ink-3);">${s.license}</span>
+                  <button type="button" class="copy-pill" data-copy-ref="docker pull ${ref}">${COPY_ICON}<span>Copy pull</span></button>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join('');
+
+        document.querySelectorAll('[data-pvar]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const [sid, vid] = btn.dataset.pvar.split(':');
+            state.phpVars[sid] = vid;
+            renderStacks();
+          });
+        });
+
+        document.querySelectorAll('[data-copy-ref]').forEach((btn) => {
+          btn.addEventListener('click', () => tactileCopy(btn, btn.dataset.copyRef, 'Copy pull'));
+        });
+      }
+
+      document.querySelectorAll('[data-tag-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.tagMode = btn.dataset.tagMode;
+          document.querySelectorAll('[data-tag-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+          renderStacks();
+        });
+      });
+
+      // 5. Static JSON API Explorer (compact single-row toolbar)
+      const API_SHORT_LABELS = ['catalog.json', 'mysql/8.0', 'runtime/8.1', 'runtime/7.4'];
+      function renderApi() {
+        const tabs = document.getElementById('api-tabs');
+        tabs.innerHTML = D.apiEndpoints.map((ep, i) => `
+          <button type="button" class="chip-btn mono ${i === state.apiIndex ? 'active' : ''}" data-api="${i}">${API_SHORT_LABELS[i] || ep.path}</button>
+        `).join('');
+        tabs.querySelectorAll('[data-api]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.apiIndex = Number(btn.dataset.api);
+            renderApi();
+          });
+        });
+        const ep = D.apiEndpoints[state.apiIndex];
+        document.getElementById('api-meta-line').innerHTML = `<strong>GET</strong> <a href=".${ep.path}" class="mono" style="text-decoration:underline;">${D.portal}${ep.path}</a> — ${ep.desc}`;
+        document.getElementById('api-json-pre').textContent = JSON.stringify(ep.sample, null, 2);
+        document.getElementById('api-copy-btn').onclick = (e) => tactileCopy(e.currentTarget, `curl -fsSL ${D.portal}${ep.path}`, 'Copy curl');
+      }
+
+      const snapEl = document.getElementById('live-snapshot-label');
+      if (snapEl && D.snapshotDateIso) snapEl.textContent = `Snapshot ${D.snapshotDateIso}`;
+      const ledgerSnap = document.getElementById('ledger-snapshot-val');
+      if (ledgerSnap && D.snapshotDate) ledgerSnap.textContent = D.snapshotDate;
+      document.getElementById('footer-non-affil').textContent = D.nonAffiliation;
+      document.getElementById('footer-php6').textContent = D.phpClause6;
+
+      renderHeroComposer();
+      renderConsole();
+      renderStacks();
+      renderApi();
+      document.fonts?.ready?.then(updateConsoleSlider);
+    })();
+  </script>
+</body>
+</html>

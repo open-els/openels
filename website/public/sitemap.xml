@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://openels.org/</loc>
+    <lastmod>2026-12-16</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://openels.org/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openels.org/zh/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://openels.org/" />
+  </url>
+  <url>
+    <loc>https://openels.org/zh/</loc>
+    <lastmod>2026-12-16</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openels.org/zh/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://openels.org/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://openels.org/" />
+  </url>
+</urlset>
