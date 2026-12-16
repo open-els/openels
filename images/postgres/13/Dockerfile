@@ -28,10 +28,12 @@ LABEL org.opencontainers.image.title="OpenELS PostgreSQL 13 Compat" \
       org.openels.upstream.package="postgresql-server=0:13.23-11.el9_9" \
       org.openels.upstream.support-until="2032-05"
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 # Target PostgreSQL RPMs are downloaded by exact filename, verified against SHA-256 locks and
 # AlmaLinux RPM-GPG-KEY before installation; base OS security fixes are applied via microdnf upgrade.
 # hadolint ignore=DL3041
-RUN set -euxo pipefail; \
+RUN set -eux; \
     # 1. Pre-create fixed UID/GID 999 BEFORE RPM installation (prevents AlmaLinux default UID 26)
     groupadd --system --gid 999 postgres; \
     useradd --system --uid 999 --gid 999 --home-dir /var/lib/postgresql --create-home --shell /bin/bash postgres; \
@@ -46,13 +48,19 @@ RUN set -euxo pipefail; \
     mkdir -p /tmp/openels-rpms; \
     download_locked_rpm() { \
       fname="$1"; expected_sha="$2"; \
+      dest="/tmp/openels-rpms/${fname}"; \
       url_active="https://repo.almalinux.org/almalinux/9/AppStream/${RPM_ARCH}/os/Packages/${fname}"; \
       url_vault="https://vault.almalinux.org/9.9/AppStream/${RPM_ARCH}/os/Packages/${fname}"; \
-      if ! curl -fsSL --retry 4 --retry-delay 2 -o "/tmp/openels-rpms/${fname}" "${url_active}"; then \
-        curl -fsSL --retry 4 --retry-delay 2 -o "/tmp/openels-rpms/${fname}" "${url_vault}"; \
-      fi; \
-      printf '%s  /tmp/openels-rpms/%s\n' "${expected_sha}" "${fname}" | sha256sum -c -; \
-      rpm --checksig "/tmp/openels-rpms/${fname}" | grep -q 'digests signatures OK'; \
+      for candidate_url in "${url_active}" "${url_vault}"; do \
+        rm -f "${dest}"; \
+        if curl --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 300 -fsSL --retry 4 --retry-delay 2 -o "${dest}" "${candidate_url}" \
+          && printf '%s  %s\n' "${expected_sha}" "${dest}" | sha256sum -c - \
+          && rpmkeys --checksig "${dest}"; then \
+          return 0; \
+        fi; \
+      done; \
+      echo "ERROR: Failed to download and verify SHA-256 + GPG signature for ${fname}" >&2; \
+      exit 1; \
     }; \
     case "${RPM_ARCH}" in \
       x86_64) \
@@ -88,6 +96,7 @@ RUN set -euxo pipefail; \
       python3-libs \
       perl-libs \
       uuid; \
+    rpm -Uvh --test /tmp/openels-rpms/*.rpm; \
     rpm -Uvh /tmp/openels-rpms/*.rpm; \
     rm -rf /tmp/openels-rpms; \
     microdnf clean all; \
@@ -102,10 +111,12 @@ RUN set -euxo pipefail; \
     setpriv --reuid=999 --regid=999 --init-groups -- postgres --version
 
 COPY --chmod=0644 common/openels-guard.sh /usr/local/lib/openels/openels-guard.sh
+COPY --chmod=0644 common/LICENSE-APACHE-2.0 /usr/share/doc/openels/LICENSE-APACHE-2.0
 COPY --chmod=0755 postgres/13/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --chmod=0755 postgres/13/openels-stamp-pgdata /usr/local/bin/openels-stamp-pgdata
 COPY --chmod=0644 postgres/13/LICENSE.POSTGRESQL /usr/share/doc/openels/LICENSE.POSTGRESQL
 COPY --chmod=0644 postgres/13/DOCKER-POSTGRES-LICENSE /usr/share/doc/openels/DOCKER-POSTGRES-LICENSE
+COPY --chmod=0644 postgres/13/DOCKER-POSTGRES-AUTHORS /usr/share/doc/openels/DOCKER-POSTGRES-AUTHORS
 COPY --chmod=0644 postgres/13/SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
 
 VOLUME ["/var/lib/postgresql/data"]

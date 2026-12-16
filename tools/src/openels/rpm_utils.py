@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+import lzma
 import re
 import xml.etree.ElementTree as ET
+import zlib
 from dataclasses import dataclass
 
 RPM_EVR_RE = re.compile(r"^(?:(?P<epoch>\d+):)?(?P<version>[A-Za-z0-9._~^+]+)-(?P<release>[A-Za-z0-9._~^+]+)$")
 RPM_MODULE_REL_RE = re.compile(r"\.module_el\d")
 ALSA_ID_RE = re.compile(r"\bALSA-\d{4}:\d+\b")
 CVE_ID_EXTRACT_RE = re.compile(r"^CVE-\d{4}-\d{4,7}$")
+DEFAULT_MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024
 
 # Copyleft license family tokens in SPDX 2.x/3.x and legacy Fedora RPM short-names.
 # Evaluated after stripping trailing 'WITH <exception>' / 'with exceptions'.
 _COPYLEFT_ATOM_RE = re.compile(
     r"^(?:"
-    r"A?L?GPL(?:v?[0-9]+(?:\.[0-9]+)?\+?|-[0-9]+(?:\.[0-9]+)?(?:-only|-or-later)?|\+)?|"
-    r"GFDL(?:v?[0-9]+(?:\.[0-9]+)?\+?|-[0-9]+(?:\.[0-9]+)?(?:-only|-or-later)?|\+)?|"
+    r"A?L?GPL(?:v?[0-9]+(?:\.[0-9]+)?\+?|-[0-9]+(?:\.[0-9]+)?(?:\+|-only|-or-later)?|\+)?|"
+    r"GFDL(?:v?[0-9]+(?:\.[0-9]+)?\+?|-[0-9]+(?:\.[0-9]+)?(?:-no-invariants)?(?:\+|-only|-or-later)?|\+)?|"
     r"MPL(?:v?[0-9]+(?:\.[0-9]+)?|-[0-9]+(?:\.[0-9]+)?)|"
     r"CDDL(?:-[0-9.]+)?|"
     r"EUPL(?:-[0-9.]+)?|"
@@ -29,12 +32,61 @@ _COPYLEFT_ATOM_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Explicit allowlist of known permissive / public-domain SPDX & Fedora RPM license atoms.
+# Any atom matching neither _COPYLEFT_ATOM_RE nor _PERMISSIVE_ATOM_RE fails CLOSED as copyleft.
+_PERMISSIVE_ATOM_RE = re.compile(
+    r"^(?:"
+    r"MIT(?:-[A-Za-z0-9.]+)?|"
+    r"0BSD|"
+    r"BSD(?:-[0-9]-Clause(?:-[A-Za-z0-9.]+)?|\s+with\s+advertising)?|"
+    r"Apache-[0-9.]+|ASL\s+[0-9.]+|AFL(?:-[0-9.]+)?|"
+    r"ISC|Expat|PostgreSQL|Python(?:-[0-9.]+)?|PSF(?:-[0-9.]+)?|"
+    r"Public\s+Domain|LicenseRef-Fedora-Public-Domain|Unlicense|CC0(?:-[0-9.]+)?|WTFPL|"
+    r"Artistic(?:\s+[0-9.]+|-[0-9.]+)?|"
+    r"zlib(?:-acknowledgement)?|Boost|BSL-[0-9.]+|bzip2(?:-[0-9.]+)?|"
+    r"OLDAP-[0-9.]+|OpenSSL|SSLeay|Curl|Libpng|FTL|NCSA|W3C|NTP|Sendmail|Xnet|"
+    r"TTWL|UCD|Unicode(?:-[A-Za-z0-9.-]+)?|FSFAP|FSFUL|HPND|CMU-Mach|SunPro|Inner-Net(?:-[0-9.]+)?|"
+    r"X11|HSRL|RSA(?:-MD)?|Beerware|ZPL(?:-[0-9.]+)?|SGI(?:-B-[0-9.]+)?|Spencer(?:-[0-9]+)?|"
+    r"TCL|JSON|Info-ZIP|Qhull|Khronos|SMLNJ|StandardML-NJ|Fair|Interbase|Ruby"
+    r")$",
+    re.IGNORECASE,
+)
+
 _XML_FORBIDDEN_ENTITY_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
+def decompress_bounded(
+    data: bytes,
+    href: str,
+    *,
+    max_bytes: int = DEFAULT_MAX_DECOMPRESSED_BYTES,
+) -> bytes:
+    """Decompress .gz / .xz / raw XML repodata while enforcing a strict maximum output byte cap."""
+    if href.endswith(".gz"):
+        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out = decomp.decompress(data, max_bytes + 1)
+        if len(out) > max_bytes or decomp.unconsumed_tail:
+            raise ValueError(f"Decompressed payload for {href!r} exceeds limit of {max_bytes} bytes")
+        tail = decomp.flush(max_bytes + 1 - len(out))
+        if len(out) + len(tail) > max_bytes:
+            raise ValueError(f"Decompressed payload for {href!r} exceeds limit of {max_bytes} bytes")
+        return out + tail
+    if href.endswith(".xz"):
+        decomp_xz = lzma.LZMADecompressor()
+        out = decomp_xz.decompress(data, max_length=max_bytes + 1)
+        if len(out) > max_bytes or not decomp_xz.eof:
+            raise ValueError(f"Decompressed payload for {href!r} exceeds limit of {max_bytes} bytes")
+        return out
+    if href.endswith(".xml"):
+        if len(data) > max_bytes:
+            raise ValueError(f"XML payload for {href!r} exceeds limit of {max_bytes} bytes")
+        return data
+    raise RuntimeError(f"Unsupported repodata compression format: {href!r}")
+
+
 def _safe_xml_fromstring(xml_bytes: bytes) -> ET.Element:
-    """Parse XML bytes after rejecting DTD/entity declarations (defends against XXE/billion-laughs)."""
-    if _XML_FORBIDDEN_ENTITY_RE.search(xml_bytes[:65536]):
+    """Parse XML bytes after rejecting DOCTYPE/ENTITY declarations across the full buffer."""
+    if _XML_FORBIDDEN_ENTITY_RE.search(xml_bytes):
         raise ValueError("Refusing XML payload containing DOCTYPE or ENTITY declarations")
     return ET.fromstring(xml_bytes)
 
@@ -190,10 +242,11 @@ class LicenseEvalResult:
 def _normalize_license_atom(raw_atom: str) -> str:
     """Normalize an SPDX / Fedora license atom while preserving its base license family."""
     cleaned = " ".join(raw_atom.strip().split())
-    # Strip SPDX WITH <exception> clause (e.g. 'LGPL-2.1-or-later WITH GCC-exception-2.0')
-    cleaned = re.split(r"\s+WITH\s+", cleaned, maxsplit=1)[0].strip()
-    # Strip Fedora legacy 'with exceptions' / 'with <x> exception'
-    cleaned = re.sub(r"\s+with\s+.*exception[s]?$", "", cleaned, flags=re.IGNORECASE).strip()
+    # Preserve 'BSD with advertising' as a single legacy Fedora permissive identifier
+    if re.fullmatch(r"BSD\s+with\s+advertising", cleaned, flags=re.IGNORECASE):
+        return cleaned
+    # Strip SPDX WITH <exception> or legacy 'with <x> exception(s)' case-insensitively
+    cleaned = re.split(r"\s+with\s+", cleaned, maxsplit=1, flags=re.IGNORECASE)[0].strip()
     return cleaned
 
 
@@ -201,8 +254,16 @@ def is_copyleft_license_atom(raw_atom: str) -> bool:
     """Return True if a single SPDX/Fedora license atom imposes copyleft source obligations."""
     norm = _normalize_license_atom(raw_atom)
     if not norm:
-        return False
+        return True
     return bool(_COPYLEFT_ATOM_RE.match(norm))
+
+
+def is_known_permissive_license_atom(raw_atom: str) -> bool:
+    """Return True if a single SPDX/Fedora license atom is explicitly recognized as permissive."""
+    norm = _normalize_license_atom(raw_atom)
+    if not norm:
+        return False
+    return bool(_PERMISSIVE_ATOM_RE.match(norm))
 
 
 def _tokenize_license_expr(expr: str) -> list[tuple[str, str]]:
@@ -277,7 +338,11 @@ def evaluate_rpm_license(expr: str) -> LicenseEvalResult:
 
     toks = _tokenize_license_expr(stripped)
     atoms = tuple(val for kind, val in toks if kind == "ATOM")
-    copyleft_atoms = tuple(a for a in atoms if is_copyleft_license_atom(a))
+    unknown_atoms = tuple(
+        a for a in atoms if not is_copyleft_license_atom(a) and not is_known_permissive_license_atom(a)
+    )
+    # Fail closed on unrecognized license atoms: treat them as copyleft and surface a warning
+    copyleft_atoms = tuple(a for a in atoms if is_copyleft_license_atom(a) or a in unknown_atoms)
     contains_any = bool(copyleft_atoms)
 
     if not toks:
@@ -324,20 +389,25 @@ def evaluate_rpm_license(expr: str) -> LicenseEvalResult:
             return inner
         if kind == "ATOM":
             idx += 1
-            return is_copyleft_license_atom(val)
+            return is_copyleft_license_atom(val) or not is_known_permissive_license_atom(val)
         raise ValueError(f"unexpected token {kind}:{val!r} in license expression")
 
     try:
         req = parse_or()
         if idx != len(toks):
             raise ValueError(f"trailing unexpected token {toks[idx]!r}")
+        warn = (
+            f"unrecognized license atom(s) treated fail-closed as copyleft: {list(unknown_atoms)}"
+            if unknown_atoms
+            else None
+        )
         return LicenseEvalResult(
             expression=stripped,
             requires_copyleft=req,
             contains_any_copyleft=contains_any,
             atoms=atoms,
             copyleft_atoms=copyleft_atoms,
-            parse_error=None,
+            parse_error=warn,
         )
     except ValueError as exc:
         # Fail closed on malformed license expressions so Copyleft SRPMs are never silently dropped
@@ -519,6 +589,8 @@ def parse_almalinux_oval_xml(
 
         matched_fixes: list[tuple[str, str, tuple[str, ...]]] = []
         for crit in defn.findall(".//d:criterion", ns):
+            if crit.attrib.get("negate", "false").strip().lower() == "true":
+                continue
             tref = crit.attrib.get("test_ref", "")
             info = tests.get(tref)
             if not info:
@@ -552,10 +624,20 @@ def parse_almalinux_oval_xml(
                 if CVE_ID_EXTRACT_RE.match(cid):
                     cves.add(cid)
 
-        advisories[alsa_id] = OvalAdvisoryFix(
-            alsa_id=alsa_id,
-            cves=tuple(sorted(cves)),
-            package_fixes=tuple(sorted(set(matched_fixes))),
-        )
+        existing = advisories.get(alsa_id)
+        if existing is not None:
+            merged_cves = tuple(sorted(set(existing.cves) | cves))
+            merged_fixes = tuple(sorted(set(existing.package_fixes) | set(matched_fixes)))
+            advisories[alsa_id] = OvalAdvisoryFix(
+                alsa_id=alsa_id,
+                cves=merged_cves,
+                package_fixes=merged_fixes,
+            )
+        else:
+            advisories[alsa_id] = OvalAdvisoryFix(
+                alsa_id=alsa_id,
+                cves=tuple(sorted(cves)),
+                package_fixes=tuple(sorted(set(matched_fixes))),
+            )
 
     return advisories

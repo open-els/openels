@@ -22,6 +22,8 @@ from openels.models import (
     ALLOWED_ALMALINUX_REPO_HOSTS,
     ALLOWED_DEBIAN_SOURCE_HOSTS,
     ALLOWED_UBUNTU_SOURCE_HOSTS,
+    SAFE_TAG_RE,
+    SHA256_HEX_RE,
     MysqlRecipe,
     NginxRecipe,
     PostgresRecipe,
@@ -31,6 +33,7 @@ from openels.models import (
 )
 from openels.rpm_utils import (
     RpmRepoPackage,
+    decompress_bounded,
     parse_primary_xml,
     parse_repomd_xml,
 )
@@ -544,12 +547,38 @@ _ALMALINUX_REPO_DIR_NAME: dict[str, str] = {
 }
 
 
+def _parse_single_primary_gpg_fingerprint(colon_output: str) -> str:
+    """Extract the primary pubkey fingerprint from `gpg --with-colons`, rejecting multi-key bundles."""
+    pub_count = 0
+    in_primary = False
+    primary_fpr = ""
+    for line in colon_output.splitlines():
+        fields = line.split(":")
+        rec_type = fields[0] if fields else ""
+        if rec_type == "pub":
+            pub_count += 1
+            if pub_count > 1:
+                raise RuntimeError(
+                    "Refusing GPG key bundle containing multiple public keys (expected exactly 1 primary key)"
+                )
+            in_primary = True
+        elif rec_type == "sub":
+            in_primary = False
+        elif rec_type == "fpr" and in_primary and not primary_fpr and len(fields) > 9:
+            primary_fpr = fields[9].strip().upper()
+    if pub_count != 1 or not primary_fpr:
+        raise RuntimeError(
+            f"Unable to extract a single primary GPG key fingerprint (pub_count={pub_count})"
+        )
+    return primary_fpr
+
+
 def _dearmor_and_verify_gpg_key(
     key_bytes: bytes,
     expected_fingerprint: str,
     keyring_path: Path,
 ) -> None:
-    """Verify PGP key primary fingerprint and write binary keyring suitable for gpgv."""
+    """Verify key file contains exactly one primary PGP key matching expected_fingerprint, then dearmor."""
     with tempfile.NamedTemporaryFile(prefix="openels-gpgkey-", delete=True) as tf:
         tf.write(key_bytes)
         tf.flush()
@@ -560,15 +589,11 @@ def _dearmor_and_verify_gpg_key(
         )
         if proc.returncode != 0:
             raise RuntimeError(f"Failed to inspect AlmaLinux GPG key: {proc.stderr.strip()}")
-        fingerprints = [
-            line.split(":")[9].strip().upper()
-            for line in proc.stdout.splitlines()
-            if line.startswith("fpr:") and len(line.split(":")) > 9
-        ]
-        if expected_fingerprint.upper() not in fingerprints:
+        primary_fpr = _parse_single_primary_gpg_fingerprint(proc.stdout)
+        if primary_fpr != expected_fingerprint.upper():
             raise RuntimeError(
-                f"AlmaLinux GPG key fingerprint mismatch: expected {expected_fingerprint.upper()}, "
-                f"got {fingerprints!r}"
+                f"AlmaLinux primary GPG key fingerprint mismatch: expected {expected_fingerprint.upper()}, "
+                f"got {primary_fpr!r}"
             )
         dearmor = subprocess.run(
             ["gpg", "--batch", "--yes", "--dearmor", "-o", str(keyring_path), tf.name],
@@ -637,14 +662,7 @@ def _fetch_verified_rpm_primary_packages(
             f"expected {primary_entry.checksum}, got {actual_sha}"
         )
 
-    if primary_entry.href.endswith(".gz"):
-        xml_bytes = gzip.decompress(compressed)
-    elif primary_entry.href.endswith(".xz"):
-        xml_bytes = lzma.decompress(compressed)
-    elif primary_entry.href.endswith(".xml"):
-        xml_bytes = compressed
-    else:
-        raise RuntimeError(f"Unsupported primary metadata compression format: {primary_entry.href!r}")
+    xml_bytes = decompress_bounded(compressed, primary_entry.href)
 
     if primary_entry.open_checksum:
         actual_open = hashlib.sha256(xml_bytes).hexdigest()
@@ -710,7 +728,7 @@ def verify_almalinux_sources(
                 f"https://vault.almalinux.org/{recipe.base_image.el_minor}/{srpm_repo_dir}/Source"
             )
             source_pkgs = _fetch_verified_rpm_primary_packages(
-                client, srpm_repo_base, keyring, require_gpg=require_gpg or True
+                client, srpm_repo_base, keyring, require_gpg=require_gpg
             )
             srpm_by_name = {PurePosixPath(p.location_href).name: p for p in source_pkgs}
             signed_srpm = srpm_by_name.get(srpm_ref.filename)
@@ -868,6 +886,9 @@ def archive_almalinux_copyleft_srpms(
       - Every single Copyleft SRPM in `image_copyleft_srpms` MUST resolve to a GPG-signed vault
         Source entry and verified SHA-256 (fail-closed if any SRPM is missing).
     """
+    if not SAFE_TAG_RE.match(app_release_tag) or "/" in app_release_tag or ".." in app_release_tag:
+        raise ValueError(f"Invalid app_release_tag (must match SAFE_TAG_RE): {app_release_tag!r}")
+
     out_dir.mkdir(parents=True, exist_ok=True)
     base_release_tag = recipe.base_srpm_release_tag()
     base_bundle_name = f"{base_release_tag}-copyleft-srpms.tar"
@@ -879,12 +900,24 @@ def archive_almalinux_copyleft_srpms(
     incremental_set = sorted(image_copyleft_srpms - base_copyleft_srpms)
 
     existing_base_map: dict[str, dict[str, Any]] = {}
+    existing_base_bundle_sha: str | None = None
     if existing_base_index is not None:
         if existing_base_index.get("base_image_digest") != recipe.base_image.digest:
             raise ValueError(
                 f"Existing base SRPM index digest mismatch: "
                 f"{existing_base_index.get('base_image_digest')!r} != {recipe.base_image.digest!r}"
             )
+        if existing_base_index.get("base_release_tag") != base_release_tag:
+            raise ValueError(
+                f"Existing base SRPM index release tag mismatch: "
+                f"{existing_base_index.get('base_release_tag')!r} != {base_release_tag!r}"
+            )
+        raw_bsha = str(existing_base_index.get("base_bundle_sha256") or "")
+        if not SHA256_HEX_RE.match(raw_bsha):
+            raise ValueError(
+                f"Existing base SRPM index has invalid base_bundle_sha256: {raw_bsha!r}"
+            )
+        existing_base_bundle_sha = raw_bsha
         for item in existing_base_index.get("srpms", []):
             existing_base_map[item["filename"]] = item
 
@@ -904,15 +937,34 @@ def archive_almalinux_copyleft_srpms(
                     if fname.endswith(".src.rpm") and fname not in srpm_catalog:
                         srpm_catalog[fname] = (repo_id, f"{sbase}/{p.location_href.lstrip('/')}", p)
 
-            # Fail closed if any required Copyleft SRPM is absent from GPG-signed Source repodata
-            missing = sorted(
-                s for s in image_copyleft_srpms if s not in srpm_catalog and s not in existing_base_map
-            )
+            # Fail closed if ANY required Copyleft SRPM is absent from GPG-signed Source repodata
+            missing = sorted(s for s in image_copyleft_srpms if s not in srpm_catalog)
             if missing:
                 raise RuntimeError(
                     f"Gate G5 failure: {len(missing)} Copyleft SRPM(s) missing from GPG-signed "
                     f"AlmaLinux {recipe.base_image.el_minor} Source vault: {missing}"
                 )
+
+            # Cross-check every reused base index entry against live GPG-signed repodata (P1-4)
+            if existing_base_index is not None:
+                for fname in base_set:
+                    if fname not in existing_base_map:
+                        continue
+                    ext_item = existing_base_map[fname]
+                    _, _, signed_pkg = srpm_catalog[fname]
+                    if signed_pkg.checksum_type != "sha256":
+                        raise RuntimeError(
+                            f"Unsupported SRPM checksum type {signed_pkg.checksum_type!r} for {fname}"
+                        )
+                    if ext_item.get("sha256") != signed_pkg.checksum:
+                        raise RuntimeError(
+                            f"Existing base SRPM index SHA-256 mismatch against GPG-signed vault for {fname}: "
+                            f"index={ext_item.get('sha256')!r} != gpg_repodata={signed_pkg.checksum!r}"
+                        )
+                    if ext_item.get("downloaded_and_bundled") is not True:
+                        raise RuntimeError(
+                            f"Existing base SRPM index entry for {fname} was not downloaded_and_bundled=True"
+                        )
 
             def _fetch_group(
                 names: list[str],
@@ -920,20 +972,23 @@ def archive_almalinux_copyleft_srpms(
                 release_tag: str,
                 bundle_name: str,
                 should_download: bool,
+                reusing_verified_base: bool = False,
             ) -> tuple[list[dict[str, Any]], str | None]:
                 entries: list[dict[str, Any]] = []
                 downloaded_paths: list[tuple[str, Path]] = []
                 dl_dir = tmp_dir / layer_name
                 dl_dir.mkdir(parents=True, exist_ok=True)
                 for fname in names:
-                    if layer_name == "base" and not should_download and fname in existing_base_map:
-                        entries.append(existing_base_map[fname])
-                        continue
                     repo_id, url, pkg = srpm_catalog[fname]
                     if pkg.checksum_type != "sha256":
                         raise RuntimeError(
                             f"Unsupported SRPM checksum type {pkg.checksum_type!r} for {fname}"
                         )
+                    if reusing_verified_base and fname in existing_base_map:
+                        reused_entry = dict(existing_base_map[fname])
+                        reused_entry["verified_against_gpg_repodata"] = True
+                        entries.append(reused_entry)
+                        continue
                     if should_download:
                         dest = _safe_dest_path(dl_dir, fname, url, ALLOWED_ALMALINUX_REPO_HOSTS)
                         tmp_f, actual_sha = _download_file_to_staged(
@@ -966,15 +1021,20 @@ def archive_almalinux_copyleft_srpms(
                     bundle_sha = _build_deterministic_tar(downloaded_paths, out_dir / bundle_name)
                 return entries, bundle_sha
 
-            # If existing_base_index already covers 100% of base_set, skip re-downloading base bundle
+            # If existing_base_index already covers 100% of base_set (all GPG cross-checked above), reuse it
             base_fully_covered = bool(base_set) and all(s in existing_base_map for s in base_set)
             need_base_download = download_base and not base_fully_covered
 
             base_entries, base_bundle_sha = _fetch_group(
-                base_set, "base", base_release_tag, base_bundle_name, need_base_download
+                base_set,
+                "base",
+                base_release_tag,
+                base_bundle_name,
+                need_base_download,
+                reusing_verified_base=base_fully_covered,
             )
-            if base_fully_covered and existing_base_index is not None:
-                base_bundle_sha = existing_base_index.get("base_bundle_sha256")
+            if base_fully_covered:
+                base_bundle_sha = existing_base_bundle_sha
 
             inc_entries, inc_bundle_sha = _fetch_group(
                 incremental_set, "incremental", app_release_tag, inc_bundle_name, download_incremental

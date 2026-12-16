@@ -86,7 +86,9 @@ def test_g1_image_cleanliness_uid999_openssl35_glibc234_and_licenses(postgres13_
     test -x /usr/local/bin/docker-entrypoint.sh
     test -x /usr/local/bin/openels-stamp-pgdata
     test -f /usr/share/doc/openels/LICENSE.POSTGRESQL
+    test -f /usr/share/doc/openels/LICENSE-APACHE-2.0
     test -f /usr/share/doc/openels/DOCKER-POSTGRES-LICENSE
+    test -f /usr/share/doc/openels/DOCKER-POSTGRES-AUTHORS
     test -f /usr/share/doc/openels/SOURCE-OFFER.txt
     grep -q "three (3) years" /usr/share/doc/openels/SOURCE-OFFER.txt
     test "$PG_MAJOR" = "13"
@@ -208,13 +210,18 @@ def test_g2_initdb_file_env_compressed_init_scripts_contrib_and_sigkill_recovery
     )
     assert "|36|t|1|t" in ext_out
 
-    # 4. Metadata stamp recorded inside PGDATA with glibc 2.34
+    # 4. Metadata stamp recorded inside PGDATA with recipe glibc_version, os_family, and icu_version
+    recipe = load_recipe(REPO_ROOT / "recipes" / "postgres" / "13.yaml")
+    assert isinstance(recipe, PostgresRecipe)
     meta = json.loads(
         run_cmd(["docker", "exec", c1, "cat", "/var/lib/postgresql/data/.openels-pgdata-meta.json"]).stdout
     )
+    assert meta["schema_version"] == 2
     assert meta["product"] == "postgres"
     assert meta["series"] == "13"
-    assert meta["glibc_version"] == "2.34"
+    assert meta["os_family"] == f"almalinux-{recipe.base_image.el_major}"
+    assert meta["glibc_version"] == recipe.base_image.glibc_version
+    assert meta["icu_version"] and meta["icu_version"] != "none"
 
     # 5. Hard SIGKILL crash recovery + same-glibc restart must pass cleanly without false blocking
     _psql(c1, "INSERT INTO init_log VALUES ('pre_crash', 'committed');", user="appuser", dbname="appdb")
@@ -241,6 +248,11 @@ def test_g2_initdb_file_env_compressed_init_scripts_contrib_and_sigkill_recovery
 def test_g3_p0_glibc_collation_guard_cross_distro_c_locale_icu_and_stamp_workflow(
     postgres13_image: str, docker_cleanup: DockerCleanup
 ) -> None:
+    recipe = load_recipe(REPO_ROOT / "recipes" / "postgres" / "13.yaml")
+    assert isinstance(recipe, PostgresRecipe)
+    expected_glibc = recipe.base_image.glibc_version
+    expected_os_family = f"almalinux-{recipe.base_image.el_major}"
+
     vol = docker_cleanup.track_volume(docker_cleanup.unique("pg13-coll"))
     run_cmd(["docker", "volume", "create", vol])
 
@@ -288,9 +300,11 @@ def test_g3_p0_glibc_collation_guard_cross_distro_c_locale_icu_and_stamp_workflo
             "rm -f /var/lib/postgresql/data/.openels-pgdata-meta.json",
         ]
     )
+    c_blk1 = docker_cleanup.track_container(docker_cleanup.unique("pg13-blk-miss"))
     blocked_missing = run_cmd(
-        ["docker", "run", "--rm", "-v", f"{vol}:/var/lib/postgresql/data", postgres13_image],
+        ["docker", "run", "--name", c_blk1, "-v", f"{vol}:/var/lib/postgresql/data", postgres13_image],
         check=False,
+        timeout=45,
     )
     assert blocked_missing.returncode != 0
     combined_missing = blocked_missing.stdout + blocked_missing.stderr
@@ -300,7 +314,7 @@ def test_g3_p0_glibc_collation_guard_cross_distro_c_locale_icu_and_stamp_workflo
     # Must NEVER suggest PG 15+ illegal syntax on PG 13!
     assert "ALTER DATABASE" not in combined_missing
 
-    # Fixture 2: Default locale C + stale glibc 2.31 metadata stamp MUST STILL BE BLOCKED (column-level COLLATE)
+    # Fixture 2a: Default locale C + stale glibc 2.31 metadata stamp MUST STILL BE BLOCKED (column-level COLLATE)
     run_cmd(
         [
             "docker",
@@ -315,12 +329,38 @@ def test_g3_p0_glibc_collation_guard_cross_distro_c_locale_icu_and_stamp_workflo
             'printf \'{"schema_version":1,"product":"postgres","series":"13","distro_id":"debian-11","glibc_version":"2.31","created_at":"2026-01-01T00:00:00Z"}\\n\' > /var/lib/postgresql/data/.openels-pgdata-meta.json && chown 999:999 /var/lib/postgresql/data/.openels-pgdata-meta.json',
         ]
     )
+    c_blk2 = docker_cleanup.track_container(docker_cleanup.unique("pg13-blk-glibc"))
     blocked_mismatch = run_cmd(
-        ["docker", "run", "--rm", "-v", f"{vol}:/var/lib/postgresql/data", postgres13_image],
+        ["docker", "run", "--name", c_blk2, "-v", f"{vol}:/var/lib/postgresql/data", postgres13_image],
         check=False,
+        timeout=45,
     )
     assert blocked_mismatch.returncode != 0
     assert "recorded glibc_version='2.31'" in (blocked_mismatch.stdout + blocked_mismatch.stderr)
+
+    # Fixture 2b: Same glibc_version + os_family BUT mismatched ICU version MUST ALSO BE BLOCKED (P1-2)
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            "-v",
+            f"{vol}:/var/lib/postgresql/data",
+            postgres13_image,
+            "-c",
+            f'printf \'{{"schema_version":2,"product":"postgres","series":"13","distro_id":"almalinux-9.9","os_family":"{expected_os_family}","glibc_version":"{expected_glibc}","icu_version":"72.1","created_at":"2026-01-01T00:00:00Z"}}\\n\' > /var/lib/postgresql/data/.openels-pgdata-meta.json && chown 999:999 /var/lib/postgresql/data/.openels-pgdata-meta.json',
+        ]
+    )
+    c_blk_icu = docker_cleanup.track_container(docker_cleanup.unique("pg13-blk-icu"))
+    blocked_icu = run_cmd(
+        ["docker", "run", "--name", c_blk_icu, "-v", f"{vol}:/var/lib/postgresql/data", postgres13_image],
+        check=False,
+        timeout=45,
+    )
+    assert blocked_icu.returncode != 0
+    assert "recorded icu_version='72.1'" in (blocked_icu.stdout + blocked_icu.stderr)
 
     # Fixture 3: Expert opt-in OPENELS_ALLOW_COLLATION_MIGRATION=1 -> REINDEX -> openels-stamp-pgdata -> clean restart
     c_mig = docker_cleanup.track_container(docker_cleanup.unique("pg13-coll-mig"))
@@ -340,18 +380,20 @@ def test_g3_p0_glibc_collation_guard_cross_distro_c_locale_icu_and_stamp_workflo
     )
     _wait_pg_ready(c_mig)
     # Run the exact PG 13 collation check SQL & concurrent reindex documented in the guard message
-    _psql(
+    coll_mismatches = _psql(
         c_mig,
         "SELECT collname, collversion, pg_collation_actual_version(oid) FROM pg_collation "
         "WHERE collversion IS NOT NULL AND collversion <> pg_collation_actual_version(oid);",
     )
+    assert coll_mismatches == "", f"Unexpected collation version mismatches in same-container volume: {coll_mismatches!r}"
     _psql(c_mig, "REINDEX INDEX CONCURRENTLY coll_test_col_en_key;")
     _psql(c_mig, "REINDEX INDEX CONCURRENTLY coll_test_col_icu_key;")
     assert _psql(c_mig, "SELECT count(*) FROM coll_test;") == "2"
 
-    # Stamp new glibc 2.34 metadata via openels-stamp-pgdata
+    # Stamp new glibc + ICU metadata via openels-stamp-pgdata
     stamp_res = run_cmd(["docker", "exec", c_mig, "openels-stamp-pgdata"])
-    assert '"glibc_version":"2.34"' in stamp_res.stdout
+    assert f'"glibc_version":"{expected_glibc}"' in stamp_res.stdout
+    assert '"icu_version":' in stamp_res.stdout
     run_cmd(["docker", "stop", c_mig])
     run_cmd(["docker", "rm", "-f", c_mig])
 
@@ -389,11 +431,13 @@ def test_g3_p0_glibc_collation_guard_cross_distro_c_locale_icu_and_stamp_workflo
             "printf '12\\n' > /var/lib/postgresql/data/PG_VERSION",
         ]
     )
+    c_blk_maj = docker_cleanup.track_container(docker_cleanup.unique("pg13-blk-major"))
     blocked_major = run_cmd(
         [
             "docker",
             "run",
-            "--rm",
+            "--name",
+            c_blk_maj,
             "-e",
             "OPENELS_ALLOW_COLLATION_MIGRATION=1",
             "-v",
@@ -401,6 +445,7 @@ def test_g3_p0_glibc_collation_guard_cross_distro_c_locale_icu_and_stamp_workflo
             postgres13_image,
         ],
         check=False,
+        timeout=45,
     )
     assert blocked_major.returncode != 0
     assert "Incompatible PostgreSQL data directory detected" in (blocked_major.stdout + blocked_major.stderr)
@@ -425,11 +470,13 @@ def test_g3_foreign_uid26_ownership_and_symlink_guards(
             "printf 'host-uid26' > /var/lib/postgresql/data/sentinel.txt && chown -R 26:26 /var/lib/postgresql/data",
         ]
     )
+    c_blk_uid = docker_cleanup.track_container(docker_cleanup.unique("pg13-blk-uid26"))
     blocked = run_cmd(
         [
             "docker",
             "run",
-            "--rm",
+            "--name",
+            c_blk_uid,
             "-e",
             "POSTGRES_PASSWORD=test",
             "-v",
@@ -437,6 +484,7 @@ def test_g3_foreign_uid26_ownership_and_symlink_guards(
             postgres13_image,
         ],
         check=False,
+        timeout=45,
     )
     assert blocked.returncode != 0
     assert "Refusing blind recursive chown" in (blocked.stdout + blocked.stderr)
@@ -458,22 +506,26 @@ def test_g3_foreign_uid26_ownership_and_symlink_guards(
     ).stdout.strip()
     assert owner == "26:26"
 
-    # Symlink PGDATA must fail closed
-    sym = run_cmd(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--entrypoint",
-            "/bin/sh",
-            postgres13_image,
-            "-c",
-            "ln -s /tmp /tmp/pgsym && PGDATA=/tmp/pgsym POSTGRES_PASSWORD=x docker-entrypoint.sh postgres",
-        ],
-        check=False,
-    )
-    assert sym.returncode != 0
-    assert "Refusing symbolic link as managed data directory" in (sym.stdout + sym.stderr)
+    # Symlink PGDATA (both plain and with trailing slash!) must fail closed (P1-1)
+    for pgdata_val in ("/tmp/pgsym", "/tmp/pgsym/"):
+        c_sym = docker_cleanup.track_container(docker_cleanup.unique("pg13-blk-sym"))
+        sym = run_cmd(
+            [
+                "docker",
+                "run",
+                "--name",
+                c_sym,
+                "--entrypoint",
+                "/bin/sh",
+                postgres13_image,
+                "-c",
+                f"ln -s /tmp /tmp/pgsym && PGDATA={pgdata_val} POSTGRES_PASSWORD=x docker-entrypoint.sh postgres",
+            ],
+            check=False,
+            timeout=45,
+        )
+        assert sym.returncode != 0, f"Expected symlink failure for PGDATA={pgdata_val!r}"
+        assert "Refusing symbolic link as managed data directory" in (sym.stdout + sym.stderr)
 
 
 def test_g3_el9_openssl35_tls13_connection(

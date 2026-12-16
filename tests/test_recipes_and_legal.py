@@ -31,7 +31,9 @@ from openels.models import (
 )
 from openels.render import render_all
 from openels.rpm_utils import (
+    RpmRepoPackage,
     compare_rpm_evr,
+    decompress_bounded,
     evaluate_rpm_license,
     format_el_immutable_tag,
     parse_almalinux_oval_xml,
@@ -48,8 +50,10 @@ from openels.sbom_vex import (
 )
 from openels.verify_source import (
     _assert_allowed_response_url,
+    _parse_single_primary_gpg_fingerprint,
     _request_with_safe_redirects,
     _safe_dest_path,
+    archive_almalinux_copyleft_srpms,
     parse_dsc_metadata,
     parse_dsc_sha256_checksums,
     parse_inrelease_sha256,
@@ -1396,10 +1400,43 @@ def test_spdx_fedora_license_expression_ast_parser() -> None:
     r_ssl_pm = evaluate_rpm_license("(GPL+ or Artistic) and MPLv2.0")
     assert r_ssl_pm.requires_copyleft is True
 
-    # Purely permissive licenses
-    for perm in ("PostgreSQL", "Apache-2.0", "MIT", "BSD", "Public Domain", "Python", "zlib and Boost"):
+    # SPDX 2.x '+' suffixes, GFDL '-no-invariants-or-later', and case-insensitive 'with' exceptions
+    for copyleft_expr in (
+        "GPL-2.0+",
+        "LGPL-2.1+",
+        "GFDL-1.3-no-invariants-or-later",
+        "LGPL-2.1-or-later with GCC-exception-2.0",
+    ):
+        res = evaluate_rpm_license(copyleft_expr)
+        assert res.requires_copyleft is True, f"Expected copyleft for {copyleft_expr!r}, got {res}"
+        assert res.parse_error is None
+
+    # Real AlmaLinux dbus expression: '(GPLv2+ or AFL) and GPLv2+' -> copyleft with zero warnings
+    r_dbus = evaluate_rpm_license("(GPLv2+ or AFL) and GPLv2+")
+    assert r_dbus.requires_copyleft is True
+    assert r_dbus.parse_error is None
+
+    # Purely permissive licenses (including legacy Fedora 'BSD with advertising' and AFL)
+    for perm in (
+        "PostgreSQL",
+        "Apache-2.0",
+        "AFL-2.1",
+        "MIT",
+        "BSD",
+        "BSD with advertising",
+        "Public Domain",
+        "Python",
+        "zlib and Boost",
+    ):
         res = evaluate_rpm_license(perm)
         assert res.requires_copyleft is False, f"Expected permissive for {perm!r}, got {res}"
+        assert res.parse_error is None
+
+    # Unrecognized / unknown atoms MUST fail closed as copyleft (P1-1)
+    for unknown in ("CustomUnknown-1.0", "MIT AND MysteryLicense-2.0"):
+        res = evaluate_rpm_license(unknown)
+        assert res.requires_copyleft is True, f"Unrecognized atom must fail closed: {unknown!r}"
+        assert res.parse_error is not None and "unrecognized license atom" in res.parse_error.lower()
 
     # Malformed or empty expressions must fail closed (requires_copyleft=True)
     for bad in ("", "   ", "(GPLv2 and", "MIT AND"):
@@ -1463,6 +1500,16 @@ def test_almalinux_oval_and_errata_cross_stream_isolation_and_openvex(repo_root:
       </metadata>
       <criteria>
         <criterion test_ref="oval:t:1"/>
+        <criterion test_ref="oval:t:neg" negate="true"/>
+      </criteria>
+    </definition>
+    <definition id="oval:org.almalinux.alsa:def:202610627602" version="1" class="patch">
+      <metadata>
+        <title>ALSA-2026:106276: postgresql duplicate definition merge check</title>
+        <reference ref_id="CVE-2026-6461" source="CVE"/>
+      </metadata>
+      <criteria>
+        <criterion test_ref="oval:t:1"/>
       </criteria>
     </definition>
     <definition id="oval:org.almalinux.alsa:def:2026105231" version="1" class="patch">
@@ -1477,6 +1524,7 @@ def test_almalinux_oval_and_errata_cross_stream_isolation_and_openvex(repo_root:
   </definitions>
   <tests>
     <linux:rpminfo_test id="oval:t:1"><linux:object object_ref="oval:o:1"/><linux:state state_ref="oval:s:1"/></linux:rpminfo_test>
+    <linux:rpminfo_test id="oval:t:neg"><linux:object object_ref="oval:o:1"/><linux:state state_ref="oval:s:neg"/></linux:rpminfo_test>
     <linux:rpminfo_test id="oval:t:2"><linux:object object_ref="oval:o:1"/><linux:state state_ref="oval:s:2"/></linux:rpminfo_test>
   </tests>
   <objects>
@@ -1484,12 +1532,18 @@ def test_almalinux_oval_and_errata_cross_stream_isolation_and_openvex(repo_root:
   </objects>
   <states>
     <linux:rpminfo_state id="oval:s:1"><linux:evr operation="less than">0:13.23-11.el9_9</linux:evr><linux:arch>x86_64|aarch64</linux:arch></linux:rpminfo_state>
+    <linux:rpminfo_state id="oval:s:neg"><linux:evr operation="less than">0:13.23-99.el9_9</linux:evr><linux:arch>x86_64|aarch64</linux:arch></linux:rpminfo_state>
     <linux:rpminfo_state id="oval:s:2"><linux:evr operation="less than">0:15.20-1.module_el9.9.0+379+ba2165e5</linux:evr><linux:arch>x86_64|aarch64</linux:arch></linux:rpminfo_state>
   </states>
 </oval_definitions>"""
 
     parsed_oval = parse_almalinux_oval_xml(fake_oval, {"postgresql-server"}, module_stream=None)
     assert list(parsed_oval.keys()) == ["ALSA-2026:106276"]
+    # Duplicate ALSA definitions must merge CVEs and negated criterion (0:13.23-99.el9_9) must be skipped
+    assert parsed_oval["ALSA-2026:106276"].cves == ("CVE-2026-6460", "CVE-2026-6461")
+    assert parsed_oval["ALSA-2026:106276"].package_fixes == (
+        ("postgresql-server", "0:13.23-11.el9_9", ("x86_64", "aarch64")),
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "errata.almalinux.org":
@@ -1540,6 +1594,9 @@ def test_rpm_copyleft_manifest_enforces_100pct_archive_coverage(repo_root: Path)
         "schema_version": 1,
         "base_image_digest": recipe.base_image.digest,
         "base_release_tag": recipe.base_srpm_release_tag(),
+        "base_bundle_sha256": "a" * 64,
+        "incremental_bundle_sha256": "b" * 64,
+        "base_bundle_reused": False,
         "srpms": [
             {
                 "filename": "glibc-2.34-290.el9_9.3.src.rpm",
@@ -1547,6 +1604,7 @@ def test_rpm_copyleft_manifest_enforces_100pct_archive_coverage(repo_root: Path)
                 "size_bytes": 1234,
                 "repo_id": "baseos",
                 "layer": "incremental",
+                "downloaded_and_bundled": True,
                 "archive_release_tag": "postgres-13.23-11.el9_9-r1",
                 "archive_asset_name": "postgres-13.23-11.el9_9-r1-incremental-copyleft-srpms.tar",
                 "upstream_url": "https://vault.almalinux.org/9.9/BaseOS/Source/Packages/glibc-2.34-290.el9_9.3.src.rpm",
@@ -1573,6 +1631,7 @@ def test_rpm_copyleft_manifest_enforces_100pct_archive_coverage(repo_root: Path)
             "size_bytes": 5678,
             "repo_id": "baseos",
             "layer": "base",
+            "downloaded_and_bundled": True,
             "archive_release_tag": recipe.base_srpm_release_tag(),
             "archive_asset_name": f"{recipe.base_srpm_release_tag()}-copyleft-srpms.tar",
             "upstream_url": "https://vault.almalinux.org/9.9/BaseOS/Source/Packages/bash-5.1.8-9.el9.src.rpm",
@@ -1590,9 +1649,38 @@ def test_rpm_copyleft_manifest_enforces_100pct_archive_coverage(repo_root: Path)
     assert manifest["gpl_lgpl_source_package_count"] == 2
     assert manifest["copyleft_srpms_archived_count"] == 2
     assert manifest["copyleft_srpms_missing_archive_count"] == 0
+    assert manifest["gate_g5_complete_archive_enforced"] is True
     assert [e["sourcerpm"] for e in manifest["dual_licensed_permissive_elected_packages"]] == [
         "perl-Carp-1.50-460.el9.src.rpm"
     ]
+
+    # Metadata-only index (downloaded_and_bundled=False) MUST fail Gate G5 (P1-3)
+    metadata_only_index = copy.deepcopy(complete_index)
+    metadata_only_index["srpms"][0]["downloaded_and_bundled"] = False
+    with pytest.raises(RuntimeError, match="Gate G5 failure"):
+        build_rpm_copyleft_source_manifest(
+            recipe=recipe,
+            recipe_rel_path="recipes/postgres/13.yaml",
+            image_ref=f"{recipe.full_image_repo()}:{recipe.tags.immutable}",
+            image_digest="sha256:" + "f" * 64,
+            packages=pkgs,
+            srpm_archive_index=metadata_only_index,
+            require_complete_archive=True,
+        )
+
+    # Missing base_bundle_sha256 MUST fail Gate G5 even when all SRPM filenames exist (P1-3)
+    missing_bundle_sha = copy.deepcopy(complete_index)
+    missing_bundle_sha["base_bundle_sha256"] = None
+    with pytest.raises(RuntimeError, match="Gate G5 failure"):
+        build_rpm_copyleft_source_manifest(
+            recipe=recipe,
+            recipe_rel_path="recipes/postgres/13.yaml",
+            image_ref=f"{recipe.full_image_repo()}:{recipe.tags.immutable}",
+            image_digest="sha256:" + "f" * 64,
+            packages=pkgs,
+            srpm_archive_index=missing_bundle_sha,
+            require_complete_archive=True,
+        )
 
 
 def test_postgres_watch_apply_and_base_refresh_atomic(repo_root: Path, tmp_path: Path) -> None:
@@ -1674,3 +1762,223 @@ def test_postgres_watch_apply_and_base_refresh_atomic(repo_root: Path, tmp_path:
     assert after_base.revision == 2
     assert after_base.tags.immutable == "13.23-12.el9_9-r2"
     assert after_base.base_image.digest == "sha256:" + "7" * 64
+
+
+def test_stage2b1_pi_review_hardening_gpg_decompress_dockerfile_and_srpm_archiver(
+    repo_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gzip
+    import lzma
+    import openels.verify_source as vs
+
+    # 1. Single primary GPG key parser extracts ONLY primary fingerprint and rejects multi-key / subkey-only
+    single_with_sub = (
+        "pub:-:4096:1:D36CB86CB86B3716:1642502489:::-:::scESC::::::23::0:\n"
+        "fpr:::::::::BF18AC2876178908D6E71267D36CB86CB86B3716:\n"
+        "uid:-::::1642502489::HASH::AlmaLinux OS 9 <packager@almalinux.org>::::::::::0:\n"
+        "sub:-:4096:1:1111222233334444:1642502489::::::e::::::23:\n"
+        "fpr:::::::::AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:\n"
+    )
+    assert (
+        _parse_single_primary_gpg_fingerprint(single_with_sub)
+        == "BF18AC2876178908D6E71267D36CB86CB86B3716"
+    )
+
+    multi_key_bundle = single_with_sub + (
+        "pub:-:4096:1:9999888877776666:1642502489:::-:::scESC::::::23::0:\n"
+        "fpr:::::::::BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB:\n"
+    )
+    with pytest.raises(RuntimeError, match="multiple public keys"):
+        _parse_single_primary_gpg_fingerprint(multi_key_bundle)
+
+    subkey_only = (
+        "sub:-:4096:1:1111222233334444:1642502489::::::e::::::23:\n"
+        "fpr:::::::::BF18AC2876178908D6E71267D36CB86CB86B3716:\n"
+    )
+    with pytest.raises(RuntimeError, match="pub_count=0"):
+        _parse_single_primary_gpg_fingerprint(subkey_only)
+
+    # 2. Bounded decompression rejects gzip/xz bombs and oversized XML
+    big_gz = gzip.compress(b"A" * 2048)
+    assert decompress_bounded(big_gz, "primary.xml.gz", max_bytes=2048) == b"A" * 2048
+    with pytest.raises(ValueError, match="exceeds limit"):
+        decompress_bounded(big_gz, "primary.xml.gz", max_bytes=1024)
+
+    big_xz = lzma.compress(b"B" * 2048)
+    assert decompress_bounded(big_xz, "primary.xml.xz", max_bytes=2048) == b"B" * 2048
+    with pytest.raises(ValueError, match="exceeds limit"):
+        decompress_bounded(big_xz, "primary.xml.xz", max_bytes=1024)
+
+    # Full-buffer DOCTYPE rejection even past 64 KiB
+    late_doctype = b"<?xml version='1.0'?>\n<!-- " + (b"x" * 70_000) + b" -->\n<!DOCTYPE foo><root/>"
+    with pytest.raises(ValueError, match="DOCTYPE or ENTITY"):
+        parse_almalinux_oval_xml(late_doctype, {"postgresql-server"})
+
+    # 3. Rendered Postgres 13 Dockerfile enforces bash pipefail, rpm --test preflight, and full legal notices
+    pg_df = (repo_root / "images" / "postgres" / "13" / "Dockerfile").read_text(encoding="utf-8")
+    assert 'SHELL ["/bin/bash", "-o", "pipefail", "-c"]' in pg_df
+    assert "rpm -Uvh --test /tmp/openels-rpms/*.rpm" in pg_df
+    assert "COPY --chmod=0644 common/LICENSE-APACHE-2.0 /usr/share/doc/openels/LICENSE-APACHE-2.0" in pg_df
+    assert "COPY --chmod=0644 postgres/13/DOCKER-POSTGRES-AUTHORS /usr/share/doc/openels/DOCKER-POSTGRES-AUTHORS" in pg_df
+
+    # 4. Offline archive_almalinux_copyleft_srpms test: path traversal rejection, deterministic tar,
+    #    reused base index GPG cross-check, and tampered base index rejection
+    recipe = load_recipe(repo_root / "recipes/postgres/13.yaml")
+    assert isinstance(recipe, PostgresRecipe)
+
+    with pytest.raises(ValueError, match="Invalid app_release_tag"):
+        archive_almalinux_copyleft_srpms(
+            recipe=recipe,
+            image_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+            base_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+            out_dir=tmp_path / "bad",
+            app_release_tag="../escape",
+        )
+
+    bash_bytes = b"FAKE-BASH-SRPM-PAYLOAD-v1"
+    glibc_bytes = b"FAKE-GLIBC-SRPM-PAYLOAD-v2"
+    bash_sha = hashlib.sha256(bash_bytes).hexdigest()
+    glibc_sha = hashlib.sha256(glibc_bytes).hexdigest()
+
+    fake_source_pkgs = [
+        RpmRepoPackage(
+            name="bash",
+            arch="src",
+            epoch=0,
+            version="5.1.8",
+            release="9.el9",
+            evr="0:5.1.8-9.el9",
+            checksum=bash_sha,
+            checksum_type="sha256",
+            location_href="Packages/bash-5.1.8-9.el9.src.rpm",
+            sourcerpm="",
+            size=len(bash_bytes),
+            license_expr="GPLv3+",
+            is_modular=False,
+        ),
+        RpmRepoPackage(
+            name="glibc",
+            arch="src",
+            epoch=0,
+            version="2.34",
+            release="290.el9_9.3",
+            evr="0:2.34-290.el9_9.3",
+            checksum=glibc_sha,
+            checksum_type="sha256",
+            location_href="Packages/glibc-2.34-290.el9_9.3.src.rpm",
+            sourcerpm="",
+            size=len(glibc_bytes),
+            license_expr="LGPL-2.1-or-later",
+            is_modular=False,
+        ),
+    ]
+    fetched_urls: list[str] = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        fetched_urls.append(str(request.url))
+        if request.url.path.endswith("/bash-5.1.8-9.el9.src.rpm"):
+            return httpx.Response(200, content=bash_bytes)
+        if request.url.path.endswith("/glibc-2.34-290.el9_9.3.src.rpm"):
+            return httpx.Response(200, content=glibc_bytes)
+        return httpx.Response(404)
+
+    real_httpx_client = httpx.Client
+    monkeypatch.setattr(vs, "_prepare_almalinux_keyring", lambda client, rec, td: td / "mock.gpg")
+    monkeypatch.setattr(
+        vs,
+        "_fetch_verified_rpm_primary_packages",
+        lambda client, base, kr, require_gpg=True: fake_source_pkgs if "BaseOS" in base else [],
+    )
+    monkeypatch.setattr(
+        vs.httpx,
+        "Client",
+        lambda **kwargs: real_httpx_client(transport=httpx.MockTransport(mock_handler)),
+    )
+
+    out1 = tmp_path / "run1"
+    idx1 = archive_almalinux_copyleft_srpms(
+        recipe=recipe,
+        image_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm", "glibc-2.34-290.el9_9.3.src.rpm"},
+        base_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+        out_dir=out1,
+        app_release_tag="postgres-13.23-11.el9_9-r1",
+    )
+    assert idx1["base_bundle_reused"] is False
+    assert idx1["base_srpm_count"] == 1
+    assert idx1["incremental_srpm_count"] == 1
+    assert len(idx1["base_bundle_sha256"]) == 64
+    assert len(idx1["incremental_bundle_sha256"]) == 64
+    base_index_file = out1 / f"{recipe.base_srpm_release_tag()}-index.json"
+    assert base_index_file.is_file()
+
+    # Second identical fresh run produces bit-for-bit identical deterministic tar SHA-256
+    out2 = tmp_path / "run2"
+    idx2 = archive_almalinux_copyleft_srpms(
+        recipe=recipe,
+        image_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm", "glibc-2.34-290.el9_9.3.src.rpm"},
+        base_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+        out_dir=out2,
+        app_release_tag="postgres-13.23-11.el9_9-r1",
+    )
+    assert idx2["base_bundle_sha256"] == idx1["base_bundle_sha256"]
+    assert idx2["incremental_bundle_sha256"] == idx1["incremental_bundle_sha256"]
+
+    # Reuse run with verified base_only_index skips downloading bash SRPM and passes Gate G5
+    fetched_urls.clear()
+    base_only_index = json.loads(base_index_file.read_text(encoding="utf-8"))
+    out3 = tmp_path / "run3"
+    idx3 = archive_almalinux_copyleft_srpms(
+        recipe=recipe,
+        image_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm", "glibc-2.34-290.el9_9.3.src.rpm"},
+        base_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+        out_dir=out3,
+        app_release_tag="postgres-13.23-11.el9_9-r1",
+        existing_base_index=base_only_index,
+    )
+    assert idx3["base_bundle_reused"] is True
+    assert idx3["base_bundle_sha256"] == idx1["base_bundle_sha256"]
+    assert not any("bash-5.1.8-9.el9.src.rpm" in u for u in fetched_urls)
+    assert any("glibc-2.34-290.el9_9.3.src.rpm" in u for u in fetched_urls)
+
+    # Gate G5 accepts the reused index cleanly
+    pkgs = parse_rpm_inspection_tsv(
+        "bash\t0:5.1.8-9.el9\tx86_64\tbash-5.1.8-9.el9.src.rpm\tGPLv3+\n"
+        "glibc\t0:2.34-290.el9_9.3\tx86_64\tglibc-2.34-290.el9_9.3.src.rpm\tLGPL-2.1-or-later\n"
+    )
+    g5 = build_rpm_copyleft_source_manifest(
+        recipe=recipe,
+        recipe_rel_path="recipes/postgres/13.yaml",
+        image_ref=f"{recipe.full_image_repo()}:{recipe.tags.immutable}",
+        image_digest="sha256:" + "c" * 64,
+        packages=pkgs,
+        srpm_archive_index=idx3,
+        require_complete_archive=True,
+    )
+    assert g5["copyleft_srpms_archived_count"] == 2
+    assert g5["copyleft_srpms_missing_archive_count"] == 0
+
+    # Tampered existing_base_index SHA-256 must fail closed against GPG-signed catalog (P1-4)
+    tampered_sha = copy.deepcopy(base_only_index)
+    tampered_sha["srpms"][0]["sha256"] = "0" * 64
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch against GPG-signed vault"):
+        archive_almalinux_copyleft_srpms(
+            recipe=recipe,
+            image_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+            base_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+            out_dir=tmp_path / "tampered1",
+            app_release_tag="postgres-13.23-11.el9_9-r1",
+            existing_base_index=tampered_sha,
+        )
+
+    # Tampered existing_base_index with downloaded_and_bundled=False must fail closed (P1-4)
+    tampered_bundled = copy.deepcopy(base_only_index)
+    tampered_bundled["srpms"][0]["downloaded_and_bundled"] = False
+    with pytest.raises(RuntimeError, match="downloaded_and_bundled=True"):
+        archive_almalinux_copyleft_srpms(
+            recipe=recipe,
+            image_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+            base_copyleft_srpms={"bash-5.1.8-9.el9.src.rpm"},
+            out_dir=tmp_path / "tampered2",
+            app_release_tag="postgres-13.23-11.el9_9-r1",
+            existing_base_index=tampered_bundled,
+        )

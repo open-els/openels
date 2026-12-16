@@ -1441,11 +1441,13 @@ def validate_repo_references(repo_root: Path, recipe: Recipe) -> None:
     if isinstance(recipe, PostgresRecipe):
         pg_dir = (resolved_root / "images" / "postgres" / recipe.series).resolve()
         required_files = (
+            resolved_root / "images" / "common" / "LICENSE-APACHE-2.0",
             pg_dir / "docker-entrypoint.sh",
             pg_dir / "openels-stamp-pgdata",
             pg_dir / "SOURCE-OFFER.txt",
             pg_dir / "LICENSE.POSTGRESQL",
             pg_dir / "DOCKER-POSTGRES-LICENSE",
+            pg_dir / "DOCKER-POSTGRES-AUTHORS",
         )
         for doc in required_files:
             if not doc.is_file() or doc.stat().st_size == 0:

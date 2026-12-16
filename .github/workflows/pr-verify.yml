@@ -68,7 +68,7 @@ jobs:
           shellcheck -S info images/common/openels-guard.sh
           find images/mysql images/nginx images/redis images/postgres -type f \
             \( -name 'docker-entrypoint.sh' -o -name 'openels-stamp-pgdata' -o -path '*/entrypoint.d/*.sh' \) -print0 \
-            | xargs -0 shellcheck -S info
+            | xargs -0 -r shellcheck -S info
           shellcheck -S warning -e SC1090,SC2038 \
             images/runtime-php/common/scripts/docker-php-entrypoint \
             images/runtime-php/common/scripts/docker-php-source \
@@ -130,6 +130,18 @@ jobs:
                   selected_php.update(php_series)
               elif st.startswith("runtime-"):
                   selected_php.add(st.removeprefix("runtime-"))
+              else:
+                  raise SystemExit(f"ERROR: Unknown stack input {st!r}")
+              valid_mysql = selected_mysql & set(mysql_series)
+              valid_nginx = selected_nginx & set(nginx_series)
+              valid_redis = selected_redis & set(redis_series)
+              valid_postgres = selected_postgres & set(postgres_series)
+              valid_php = selected_php & set(php_series)
+              if (valid_mysql != selected_mysql or valid_nginx != selected_nginx
+                  or valid_redis != selected_redis or valid_postgres != selected_postgres
+                  or valid_php != selected_php
+                  or not (valid_mysql or valid_nginx or valid_redis or valid_postgres or valid_php)):
+                  raise SystemExit(f"ERROR: Stack input {st!r} did not match any committed recipe")
           else:
               base_ref = os.environ.get("BASE_REF", "main")
               diff_out = subprocess.check_output(
@@ -139,7 +151,7 @@ jobs:
               changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
               print("Changed files:", changed)
               for f in changed:
-                  if f.startswith(("tools/", "images/common/", "images/.dockerignore", ".github/workflows/pr-verify.yml", "tests/conftest.py", "pytest.ini")):
+                  if f.startswith(("tools/", "images/common/", "images/.dockerignore", ".github/workflows/pr-verify.yml", ".github/workflows/release.yml", "tests/conftest.py", "pytest.ini")):
                       selected_mysql.update(mysql_series)
                       selected_php.update(php_series)
                       selected_nginx.update(nginx_series)

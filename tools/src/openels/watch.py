@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import gzip
+import hashlib
 import lzma
 import os
 import re
@@ -57,6 +57,7 @@ from openels.models import (
 from openels.rpm_utils import (
     RPM_MODULE_REL_RE,
     compare_rpm_evr,
+    decompress_bounded,
     extract_rpm_upstream_version,
     format_el_immutable_tag,
     parse_almalinux_oval_xml,
@@ -1048,6 +1049,12 @@ def _alsa_sort_key(alsa_id: str) -> tuple[int, int]:
     return (int(parts[0]), int(parts[1])) if len(parts) == 2 else (0, 0)
 
 
+_ALMALINUX_WATCH_REPO_DIRS: dict[str, str] = {
+    "baseos": "BaseOS",
+    "appstream": "AppStream",
+}
+
+
 def _fetch_rpm_primary_for_watch(
     client: httpx.Client,
     repo_base_url: str,
@@ -1060,15 +1067,24 @@ def _fetch_rpm_primary_for_watch(
     pri = entries.get("primary")
     if pri is None:
         raise RuntimeError(f"repomd.xml at {base} missing primary metadata")
+    if pri.checksum_type != "sha256":
+        raise RuntimeError(f"Unsupported primary checksum_type {pri.checksum_type!r} at {base}")
     r_pri = _get_with_retry(
         client, f"{base}/{pri.href.lstrip('/')}", allowed_hosts=ALLOWED_ALMALINUX_REPO_HOSTS
     )
-    if pri.href.endswith(".gz"):
-        xml_bytes = gzip.decompress(r_pri.content)
-    elif pri.href.endswith(".xz"):
-        xml_bytes = lzma.decompress(r_pri.content)
-    else:
-        xml_bytes = r_pri.content
+    actual_sha = hashlib.sha256(r_pri.content).hexdigest()
+    if actual_sha != pri.checksum:
+        raise RuntimeError(
+            f"repomd primary SHA-256 mismatch at {base}: expected {pri.checksum}, got {actual_sha}"
+        )
+    xml_bytes = decompress_bounded(r_pri.content, pri.href)
+    if pri.open_checksum:
+        actual_open = hashlib.sha256(xml_bytes).hexdigest()
+        if actual_open != pri.open_checksum:
+            raise RuntimeError(
+                f"repomd primary open-checksum SHA-256 mismatch at {base}: "
+                f"expected {pri.open_checksum}, got {actual_open}"
+            )
     return parse_primary_xml(xml_bytes)
 
 
@@ -1088,36 +1104,42 @@ def watch_almalinux_recipe(
     # 1. Fetch AlmaLinux Errata JSON and OVAL XML for two-source CVE cross-check
     r_errata = _get_with_retry(client, up.errata_feed_url, allowed_hosts=ALLOWED_ALMALINUX_ERRATA_HOSTS)
     errata_raw = r_errata.json()
-    errata_items = errata_raw.get("data", []) if isinstance(errata_raw, dict) else errata_raw
+    errata_items = errata_raw.get("data") if isinstance(errata_raw, dict) else errata_raw
+    if not isinstance(errata_items, list) or not errata_items:
+        raise RuntimeError(
+            f"AlmaLinux errata feed {up.errata_feed_url!r} returned empty or malformed data payload"
+        )
 
     r_oval = _get_with_retry(client, up.oval_url, allowed_hosts=ALLOWED_ALMALINUX_OVAL_HOSTS)
     oval_by_alsa = parse_almalinux_oval_xml(
         r_oval.content, target_packages=target_name_set, module_stream=up.module_stream
     )
 
-    # 2. Discover latest non-modular EVR from live AppStream repodata (unless pinned_only=True)
+    # 2. Discover latest matching EVR across configured repo_ids (unless pinned_only=True)
     latest_evr = up.package_evr
     latest_locked_rpms: list[AlmalinuxLockedRpmRef] = list(up.locked_rpms)
     latest_primary_srpm: AlmalinuxSrpmRef = up.primary_srpm
 
     if not pinned_only:
-        per_arch_candidates: dict[str, dict[str, list]] = {}
+        per_arch_candidates: dict[str, dict[str, list[tuple[str, object]]]] = {}
         for arch in required_arches:
-            repo_base = (
-                f"https://repo.almalinux.org/almalinux/{recipe.base_image.el_major}/AppStream/{arch}/os"
-            )
-            pkgs = _fetch_rpm_primary_for_watch(client, repo_base)
-            by_evr: dict[str, list] = {}
-            for p in pkgs:
-                if p.name not in target_name_set or p.arch != arch:
-                    continue
-                if up.module_stream is None and p.is_modular:
-                    continue
-                if up.module_stream is not None and not p.is_modular:
-                    continue
-                if not p.version.startswith(f"{recipe.series}."):
-                    continue
-                by_evr.setdefault(p.evr, []).append(p)
+            by_evr: dict[str, list[tuple[str, object]]] = {}
+            for repo_id in up.repo_ids:
+                rdir = _ALMALINUX_WATCH_REPO_DIRS[repo_id]
+                repo_base = (
+                    f"https://repo.almalinux.org/almalinux/{recipe.base_image.el_major}/{rdir}/{arch}/os"
+                )
+                pkgs = _fetch_rpm_primary_for_watch(client, repo_base)
+                for p in pkgs:
+                    if p.name not in target_name_set or p.arch != arch:
+                        continue
+                    if up.module_stream is None and p.is_modular:
+                        continue
+                    if up.module_stream is not None and not p.is_modular:
+                        continue
+                    if not p.version.startswith(f"{recipe.series}."):
+                        continue
+                    by_evr.setdefault(p.evr, []).append((repo_id, p))
             per_arch_candidates[arch] = by_evr
 
         # Intersect EVRs that have all required packages across ALL target architectures
@@ -1126,7 +1148,7 @@ def watch_almalinux_recipe(
             arch_complete = {
                 evr
                 for evr, plist in per_arch_candidates[arch].items()
-                if {p.name for p in plist} >= target_name_set
+                if {p.name for _, p in plist} >= target_name_set
             }
             complete_evrs = arch_complete if complete_evrs is None else (complete_evrs & arch_complete)
 
@@ -1138,16 +1160,16 @@ def watch_almalinux_recipe(
                 new_locked: list[AlmalinuxLockedRpmRef] = []
                 srpm_names: set[str] = set()
                 for arch in required_arches:
-                    by_name = {p.name: p for p in per_arch_candidates[arch][latest_evr]}
+                    by_name = {p.name: (rid, p) for rid, p in per_arch_candidates[arch][latest_evr]}
                     for name in target_names:
-                        p = by_name[name]
+                        rid, p = by_name[name]
                         srpm_names.add(p.sourcerpm)
                         new_locked.append(
                             AlmalinuxLockedRpmRef(
                                 name=p.name,
                                 evr=p.evr,
                                 arch=arch,
-                                repo_id="appstream",
+                                repo_id=rid,
                                 filename=PurePosixPath(p.location_href).name,
                                 sha256=p.checksum,
                                 srpm=p.sourcerpm,
@@ -1158,9 +1180,9 @@ def watch_almalinux_recipe(
                         f"Expected single SRPM for {recipe_rel_path} @ {latest_evr}, got {srpm_names!r}"
                     )
                 srpm_fname = next(iter(srpm_names))
-                src_base = (
-                    f"https://vault.almalinux.org/{recipe.base_image.el_minor}/AppStream/Source"
-                )
+                src_repo_id = up.primary_srpm.repo_id
+                src_rdir = _ALMALINUX_WATCH_REPO_DIRS[src_repo_id]
+                src_base = f"https://vault.almalinux.org/{recipe.base_image.el_minor}/{src_rdir}/Source"
                 src_pkgs = _fetch_rpm_primary_for_watch(client, src_base)
                 srpm_match = next(
                     (p for p in src_pkgs if PurePosixPath(p.location_href).name == srpm_fname),
@@ -1173,7 +1195,7 @@ def watch_almalinux_recipe(
                 latest_locked_rpms = new_locked
                 latest_primary_srpm = AlmalinuxSrpmRef(
                     filename=srpm_fname,
-                    repo_id="appstream",
+                    repo_id=src_repo_id,
                     url=f"{src_base}/{srpm_match.location_href.lstrip('/')}",
                     sha256=srpm_match.checksum,
                 )
@@ -1181,7 +1203,7 @@ def watch_almalinux_recipe(
     evaluated_evr = up.package_evr if pinned_only else latest_evr
 
     # 3. Evaluate all post-EOL ALSA advisories strictly via (name, arch, module_stream) + rpmvercmp
-    matched_alsas: list[str] = []
+    matched_alsas: set[str] = set()
     post_eol_cves: set[str] = set()
     verified_fixed_cves: set[str] = set()
     oval_cross_check: dict[str, str] = {}
@@ -1193,7 +1215,6 @@ def watch_almalinux_recipe(
         if err.get("type") != "security":
             continue
 
-        # Collect per-arch fixed EVRs strictly matching target packages & module_stream
         arch_evrs: dict[str, str] = {}
         for pkg in err.get("packages", []):
             pname = str(pkg.get("name", ""))
@@ -1224,14 +1245,13 @@ def watch_almalinux_recipe(
         if not arch_evrs:
             continue
 
-        # Must be strictly newer than EOL baseline and <= evaluated_evr across matched arches
         max_adv_evr = max(arch_evrs.values(), key=cmp_to_key(compare_rpm_evr))
         if compare_rpm_evr(max_adv_evr, up.eol_baseline_evr) <= 0:
             continue
         if compare_rpm_evr(evaluated_evr, max_adv_evr) < 0:
             continue
 
-        matched_alsas.append(alsa_id)
+        matched_alsas.add(alsa_id)
         err_cves = sorted(
             {
                 str(ref.get("id", "")).strip()
@@ -1241,8 +1261,6 @@ def watch_almalinux_recipe(
         )
         post_eol_cves.update(err_cves)
 
-        # Two-source OVAL verification: CVE is marked 'fixed' ONLY when BOTH errata JSON covers
-        # every target arch AND AlmaLinux OVAL confirms fixed EVR <= evaluated_evr on target arches
         oval_def = oval_by_alsa.get(alsa_id)
         all_arches_covered = all(a in arch_evrs for a in required_arches)
         oval_confirmed = False
@@ -1265,7 +1283,32 @@ def watch_almalinux_recipe(
                     f"{alsa_id} (Errata lists fix in {max_adv_evr}, pending OVAL cross-check)",
                 )
 
-    recent_alsas = sorted(set(matched_alsas), key=_alsa_sort_key, reverse=True)
+    # 4. Also discover historical post-EOL ALSA definitions present only in OVAL (conservative under_investigation)
+    for alsa_id, oval_def in oval_by_alsa.items():
+        if alsa_id in matched_alsas:
+            continue
+        qualifying_evrs = [
+            oval_evr
+            for pname, oval_evr, oval_arches in oval_def.package_fixes
+            if pname in target_name_set
+            and extract_rpm_upstream_version(oval_evr).startswith(f"{recipe.series}.")
+            and compare_rpm_evr(oval_evr, up.eol_baseline_evr) > 0
+            and compare_rpm_evr(evaluated_evr, oval_evr) >= 0
+            and (not oval_arches or all(a in oval_arches for a in required_arches))
+        ]
+        if not qualifying_evrs:
+            continue
+        max_oval_evr = max(qualifying_evrs, key=cmp_to_key(compare_rpm_evr))
+        matched_alsas.add(alsa_id)
+        for cid in oval_def.cves:
+            post_eol_cves.add(cid)
+            if cid not in verified_fixed_cves:
+                oval_cross_check.setdefault(
+                    cid,
+                    f"{alsa_id} (AlmaLinux OVAL historical record {max_oval_evr}; not in active errata.full.json, kept under_investigation)",
+                )
+
+    recent_alsas = sorted(matched_alsas, key=_alsa_sort_key, reverse=True)
     return AlmalinuxWatchResult(
         recipe_path=recipe_rel_path,
         series=recipe.series,
@@ -1719,12 +1762,14 @@ def _resolve_verified_snapshot(client: httpx.Client, recipe: Recipe) -> str:
         minute=0, second=0, microsecond=0
     )
     ts = candidate.strftime("%Y%m%dT%H%M%SZ")
-    if isinstance(recipe, (MysqlRecipe, NginxRecipe)):
-        suite = recipe.upstream.series
+    if recipe.base_image.repository == "docker.io/library/ubuntu":
+        suite = getattr(recipe.upstream, "series", recipe.base_image.tag)
         probe = f"https://snapshot.ubuntu.com/ubuntu/{ts}/dists/{suite}/InRelease"
-    else:
+    elif recipe.base_image.repository == "docker.io/library/debian":
         suite = recipe.base_image.tag.removesuffix("-slim")
         probe = f"https://snapshot.debian.org/archive/debian/{ts}/dists/{suite}/InRelease"
+    else:
+        raise ValueError(f"Unsupported APT snapshot base image repo: {recipe.base_image.repository!r}")
     current = validate_strict_https_url(probe, ALLOWED_SNAPSHOT_HOSTS, "snapshot probe URL")
     for _ in range(MAX_SAFE_REDIRECTS + 1):
         r = client.head(current, follow_redirects=False)

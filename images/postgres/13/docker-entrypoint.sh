@@ -13,7 +13,7 @@ set -Eeuo pipefail
 . /usr/local/lib/openels/openels-guard.sh
 
 PG_MAJOR="${PG_MAJOR:-13}"
-PGDATA="${PGDATA:-/var/lib/postgresql/data}"
+PGDATA="$(openels_normalize_path "${PGDATA:-/var/lib/postgresql/data}")"
 export PGDATA
 
 _pg_current_glibc() {
@@ -56,8 +56,11 @@ _pg_enforce_existing_datadir_guards() {
     exit 1
   fi
 
-  local current_glibc mismatch_reason recorded_glibc recorded_distro
+  local current_glibc current_os_family current_icu mismatch_reason
+  local recorded_glibc recorded_distro recorded_os_family recorded_icu
   current_glibc="$(_pg_current_glibc)"
+  current_os_family="$(openels_detect_os_family)"
+  current_icu="$(openels_detect_icu_version)"
   mismatch_reason=""
 
   if [ -L "$meta_file" ]; then
@@ -66,12 +69,18 @@ _pg_enforce_existing_datadir_guards() {
   fi
 
   if [ ! -f "$meta_file" ]; then
-    mismatch_reason="missing .openels-pgdata-meta.json (untracked origin distro/glibc, e.g. Debian postgres:13-bullseye glibc 2.31 or bookworm glibc 2.36 -> AlmaLinux 9 glibc ${current_glibc})"
+    mismatch_reason="missing .openels-pgdata-meta.json (untracked origin distro/glibc/ICU, e.g. Debian postgres:13-bullseye glibc 2.31 or bookworm glibc 2.36 -> ${current_os_family} glibc ${current_glibc} / ICU ${current_icu})"
   else
     recorded_glibc="$(_pg_extract_meta_field "$meta_file" "glibc_version")"
     recorded_distro="$(_pg_extract_meta_field "$meta_file" "distro_id")"
+    recorded_os_family="$(_pg_extract_meta_field "$meta_file" "os_family")"
+    recorded_icu="$(_pg_extract_meta_field "$meta_file" "icu_version")"
     if [ -z "$recorded_glibc" ] || [ "$recorded_glibc" != "$current_glibc" ]; then
       mismatch_reason="recorded glibc_version='${recorded_glibc:-unknown}' (distro='${recorded_distro:-unknown}') differs from runtime glibc '${current_glibc}'"
+    elif [ -n "$recorded_os_family" ] && [ "$recorded_os_family" != "$current_os_family" ]; then
+      mismatch_reason="recorded os_family='${recorded_os_family}' differs from runtime '${current_os_family}'"
+    elif [ -n "$recorded_icu" ] && [ "$recorded_icu" != "$current_icu" ]; then
+      mismatch_reason="recorded icu_version='${recorded_icu}' differs from runtime ICU '${current_icu}'"
     fi
   fi
 
@@ -80,20 +89,20 @@ _pg_enforce_existing_datadir_guards() {
   fi
 
   if [ "${OPENELS_ALLOW_COLLATION_MIGRATION:-0}" = "1" ]; then
-    openels_log_warn "PostgreSQL ${PG_MAJOR} glibc collation guard bypassed via OPENELS_ALLOW_COLLATION_MIGRATION=1 (${mismatch_reason})."
-    openels_log_warn "Action required: rebuild affected text/composite B-tree indexes (REINDEX INDEX CONCURRENTLY or maintenance-window REINDEX DATABASE), run ALTER COLLATION <name> REFRESH VERSION for changed pg_collation rows, then execute 'openels-stamp-pgdata' and remove OPENELS_ALLOW_COLLATION_MIGRATION=1."
+    openels_log_warn "PostgreSQL ${PG_MAJOR} glibc/ICU collation guard bypassed via OPENELS_ALLOW_COLLATION_MIGRATION=1 (${mismatch_reason})."
+    openels_log_warn "Action required: rebuild affected libc and ICU text/composite B-tree indexes (REINDEX INDEX CONCURRENTLY or maintenance-window REINDEX DATABASE), run ALTER COLLATION <name> REFRESH VERSION for changed pg_collation rows (collprovider IN ('c','i')), then execute 'openels-stamp-pgdata' and remove OPENELS_ALLOW_COLLATION_MIGRATION=1."
     return 0
   fi
 
   openels_log_err "Pre-start glibc collation safety guard blocked startup for '$PGDATA': ${mismatch_reason}."
-  openels_log_err "Starting an existing PostgreSQL ${PG_MAJOR} data directory across different glibc versions can silently corrupt text/composite B-tree and UNIQUE indexes (including column-level COLLATE clauses even when the default database locale is C)."
+  openels_log_err "Starting an existing PostgreSQL ${PG_MAJOR} data directory across different OS/glibc/ICU versions can silently corrupt text/composite B-tree and UNIQUE indexes (including column-level COLLATE and ICU clauses even when the default database locale is C)."
   openels_log_err "Option 1 (Recommended, zero index-corruption risk): run 'pg_dumpall' inside the original PostgreSQL ${PG_MAJOR} container/host and restore into a freshly initialized OpenELS PostgreSQL ${PG_MAJOR} PGDATA volume."
   openels_log_err "Option 2 (Expert in-place migration for PostgreSQL 13):"
   openels_log_err "  1) Take a full verified physical backup of '$PGDATA' first."
   openels_log_err "  2) Start once with -e OPENELS_ALLOW_COLLATION_MIGRATION=1."
-  openels_log_err "  3) Inspect tracked collations: SELECT collname, collversion, pg_collation_actual_version(oid) FROM pg_collation WHERE collversion IS NOT NULL AND collversion <> pg_collation_actual_version(oid);"
+  openels_log_err "  3) Inspect tracked libc & ICU collations: SELECT collname, collprovider, collversion, pg_collation_actual_version(oid) FROM pg_collation WHERE collversion IS NOT NULL AND collversion <> pg_collation_actual_version(oid);"
   openels_log_err "  4) Note: PostgreSQL 13 does NOT track database-default collation versions; rebuild affected text/composite B-tree indexes (REINDEX INDEX CONCURRENTLY ... or REINDEX DATABASE ...) across all databases, then run ALTER COLLATION <name> REFRESH VERSION for each changed row."
-  openels_log_err "  5) After verification, run 'openels-stamp-pgdata' inside the container to record glibc ${current_glibc} and unset OPENELS_ALLOW_COLLATION_MIGRATION."
+  openels_log_err "  5) After verification, run 'openels-stamp-pgdata' inside the container to record ${current_os_family} / glibc ${current_glibc} / ICU ${current_icu} and unset OPENELS_ALLOW_COLLATION_MIGRATION."
   exit 1
 }
 
@@ -184,11 +193,13 @@ _pg_init_database() {
 
   local -a initdb_args=(--username="$POSTGRES_USER" --auth-local=trust --auth-host="$auth_method")
   if [ -n "${POSTGRES_INITDB_WALDIR:-}" ]; then
-    if [ -L "$POSTGRES_INITDB_WALDIR" ]; then
-      openels_log_err "Refusing symbolic link for POSTGRES_INITDB_WALDIR: $POSTGRES_INITDB_WALDIR"
+    local norm_waldir
+    norm_waldir="$(openels_normalize_path "$POSTGRES_INITDB_WALDIR")"
+    if [ -L "$norm_waldir" ]; then
+      openels_log_err "Refusing symbolic link for POSTGRES_INITDB_WALDIR: $norm_waldir"
       exit 1
     fi
-    initdb_args+=(--waldir="$POSTGRES_INITDB_WALDIR")
+    initdb_args+=(--waldir="$norm_waldir")
   fi
 
   if [ -n "${POSTGRES_INITDB_ARGS:-}" ]; then
@@ -198,26 +209,33 @@ _pg_init_database() {
   fi
 
   local pwfile=""
+  local temp_server_started="0"
+  # Always clean up temporary password file and stop temporary initdb server on error/signal
+  _pg_cleanup_init_resources() {
+    if [ "${temp_server_started:-0}" = "1" ]; then
+      PGUSER="${POSTGRES_USER:-postgres}" pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null 2>&1 || true
+      temp_server_started="0"
+    fi
+    if [ -n "${pwfile:-}" ]; then
+      rm -f -- "$pwfile"
+      pwfile=""
+    fi
+  }
+  trap _pg_cleanup_init_resources EXIT INT TERM
+
   if [ -n "$POSTGRES_PASSWORD" ]; then
     pwfile="$(mktemp /tmp/.openels-pgpw.XXXXXX)"
-    chmod 0600 "$pwfile"
+    chmod 0600 -- "$pwfile"
     printf '%s' "$POSTGRES_PASSWORD" > "$pwfile"
     initdb_args+=(--pwfile="$pwfile")
   fi
 
-  # Always clean up temporary password file on return/error
-  _pg_cleanup_init_tmp() {
-    if [ -n "${pwfile:-}" ]; then
-      rm -f "$pwfile"
-    fi
-  }
-  trap _pg_cleanup_init_tmp EXIT
-
   openels_log_info "Initializing PostgreSQL ${PG_MAJOR} cluster in '$PGDATA' (auth=${auth_method})..."
   initdb -D "$PGDATA" "${initdb_args[@]}"
-  _pg_cleanup_init_tmp
-  pwfile=""
-  trap - EXIT
+  if [ -n "$pwfile" ]; then
+    rm -f -- "$pwfile"
+    pwfile=""
+  fi
 
   # Align listen_addresses and pg_hba.conf with docker-library/postgres
   printf "\n# OpenELS container default: listen on all interfaces\nlisten_addresses = '*'\n" >> "${PGDATA}/postgresql.conf"
@@ -226,6 +244,7 @@ _pg_init_database() {
   # Start temporary Unix-socket-only server with WAL archiving disabled (matches docker-library/postgres #1439)
   local -a temp_opts=(-c listen_addresses='' -c archive_mode=off)
   PGUSER="$POSTGRES_USER" pg_ctl -D "$PGDATA" -o "${temp_opts[*]}" -w start
+  temp_server_started="1"
 
   if [ "$POSTGRES_DB" != "postgres" ]; then
     local quoted_db
@@ -245,13 +264,20 @@ _pg_init_database() {
   fi
 
   PGUSER="$POSTGRES_USER" pg_ctl -D "$PGDATA" -m fast -w stop
+  temp_server_started="0"
+  trap - EXIT INT TERM
   openels_write_meta_stamp "${PGDATA}/.openels-pgdata-meta.json" "postgres" "$PG_MAJOR"
-  openels_log_info "PostgreSQL ${PG_MAJOR} initialization complete; recorded glibc metadata stamp."
+  openels_log_info "PostgreSQL ${PG_MAJOR} initialization complete; recorded glibc/ICU metadata stamp."
 }
 
 _pg_unset_bootstrap_env() {
-  # Unset bootstrap credentials before exec-ing postgres (matches docker-library/postgres #1412)
-  unset POSTGRES_PASSWORD POSTGRES_USER POSTGRES_DB POSTGRES_INITDB_ARGS POSTGRES_HOST_AUTH_METHOD PGPASSWORD
+  # Unset bootstrap credentials & *_FILE pointers before exec-ing postgres (matches docker-library/postgres #1412)
+  unset POSTGRES_PASSWORD POSTGRES_PASSWORD_FILE \
+    POSTGRES_USER POSTGRES_USER_FILE \
+    POSTGRES_DB POSTGRES_DB_FILE \
+    POSTGRES_INITDB_ARGS POSTGRES_INITDB_ARGS_FILE \
+    POSTGRES_HOST_AUTH_METHOD POSTGRES_HOST_AUTH_METHOD_FILE \
+    PGPASSWORD
 }
 
 _main() {

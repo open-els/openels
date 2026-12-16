@@ -7,6 +7,7 @@ from pathlib import Path
 
 from openels.models import (
     DIGEST_RE,
+    SAFE_TAG_RE,
     SHA256_HEX_RE,
     MysqlRecipe,
     NginxRecipe,
@@ -210,8 +211,10 @@ def _cmd_sbom_vex(args: argparse.Namespace) -> int:
                             f"package_version={recipe.upstream.package_version!r}."
                         )
         elif isinstance(recipe, PostgresRecipe):
+            recipe_path_norm = Path(args.recipe).as_posix()
             for pg in wdata.postgres:
-                if pg.series == recipe.series:
+                path_matches = recipe_path_norm.endswith(pg.recipe_path)
+                if pg.series == recipe.series and pg.module_stream == recipe.upstream.module_stream and path_matches:
                     matched = True
                     if (
                         pg.current_evr != recipe.upstream.package_evr
@@ -359,6 +362,8 @@ def _cmd_gpl_manifest(args: argparse.Namespace) -> int:
 
 
 def _cmd_archive_srpms(args: argparse.Namespace) -> int:
+    if not SAFE_TAG_RE.match(args.app_release_tag) or "/" in args.app_release_tag or ".." in args.app_release_tag:
+        raise ValueError(f"Invalid --app-release-tag (must match SAFE_TAG_RE): {args.app_release_tag!r}")
     recipe = load_recipe(Path(args.recipe))
     if not isinstance(recipe, PostgresRecipe):
         raise ValueError(f"archive-srpms currently supports AlmaLinux RPM recipes only, got {recipe.product_type!r}")

@@ -11,7 +11,7 @@ set -Eeuo pipefail
 . /usr/local/lib/openels/openels-guard.sh
 
 PG_MAJOR="${PG_MAJOR:-13}"
-PGDATA="${1:-${PGDATA:-/var/lib/postgresql/data}}"
+PGDATA="$(openels_normalize_path "${1:-${PGDATA:-/var/lib/postgresql/data}}")"
 
 if [ -L "$PGDATA" ] || [ ! -d "$PGDATA" ]; then
   openels_log_err "PGDATA must be an existing non-symlink directory: '$PGDATA'"

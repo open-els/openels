@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 from openels.models import (
     DIGEST_RE,
+    SHA256_HEX_RE,
     MysqlRecipe,
     NginxRecipe,
     PostgresRecipe,
@@ -599,12 +600,48 @@ def build_rpm_copyleft_source_manifest(
         if srpm in copyleft_grouped:
             del dual_or_exempt_grouped[srpm]
 
+    base_bundle_sha = ""
+    inc_bundle_sha = ""
+    base_reused = False
+    if srpm_archive_index is not None:
+        base_bundle_sha = str(srpm_archive_index.get("base_bundle_sha256") or "")
+        inc_bundle_sha = str(srpm_archive_index.get("incremental_bundle_sha256") or "")
+        base_reused = srpm_archive_index.get("base_bundle_reused") is True
+
     source_entries: list[dict[str, Any]] = []
     missing_archive: list[str] = []
     for srpm, bins in sorted(copyleft_grouped.items()):
         arch_info = archive_by_srpm.get(srpm)
+        effectively_archived = False
+        archive_gap_reason: str | None = None
         if arch_info is None:
-            missing_archive.append(srpm)
+            archive_gap_reason = "missing from srpm-archive-index.json"
+        else:
+            srpm_sha = str(arch_info.get("sha256") or "")
+            layer = str(arch_info.get("layer") or "")
+            bundled = arch_info.get("downloaded_and_bundled") is True
+            if not SHA256_HEX_RE.match(srpm_sha):
+                archive_gap_reason = "invalid or missing SRPM sha256"
+            elif layer == "base":
+                if not bundled:
+                    archive_gap_reason = "base SRPM was not downloaded_and_bundled=True"
+                elif not SHA256_HEX_RE.match(base_bundle_sha):
+                    archive_gap_reason = "missing or invalid base_bundle_sha256"
+                else:
+                    effectively_archived = True
+            elif layer == "incremental":
+                if not bundled:
+                    archive_gap_reason = "incremental SRPM was not downloaded_and_bundled=True"
+                elif not SHA256_HEX_RE.match(inc_bundle_sha):
+                    archive_gap_reason = "missing or invalid incremental_bundle_sha256"
+                else:
+                    effectively_archived = True
+            else:
+                archive_gap_reason = f"invalid archive layer {layer!r}"
+
+        if not effectively_archived:
+            missing_archive.append(f"{srpm} ({archive_gap_reason})")
+
         entry: dict[str, Any] = {
             "sourcerpm": srpm,
             "binary_packages": sorted({f"{b.name}-{b.evr}.{b.arch}" for b in bins}),
@@ -613,13 +650,16 @@ def build_rpm_copyleft_source_manifest(
             "license_parse_warnings": sorted(
                 {b.license_parse_error for b in bins if b.license_parse_error}
             ),
-            "archived": arch_info is not None,
+            "archived": effectively_archived,
         }
+        if archive_gap_reason:
+            entry["archive_gap_reason"] = archive_gap_reason
         if arch_info is not None:
-            entry["sha256"] = arch_info["sha256"]
+            entry["sha256"] = arch_info.get("sha256")
             entry["size_bytes"] = arch_info.get("size_bytes")
             entry["repo_id"] = arch_info.get("repo_id")
             entry["layer"] = arch_info.get("layer")
+            entry["downloaded_and_bundled"] = arch_info.get("downloaded_and_bundled") is True
             entry["archive_release_tag"] = arch_info.get("archive_release_tag")
             entry["archive_asset_name"] = arch_info.get("archive_asset_name")
             entry["upstream_url"] = arch_info.get("upstream_url")
@@ -627,8 +667,8 @@ def build_rpm_copyleft_source_manifest(
 
     if require_complete_archive and missing_archive:
         raise RuntimeError(
-            f"Gate G5 failure: {len(missing_archive)} installed Copyleft SRPM(s) have no verified "
-            f"archived SHA-256 entry in srpm-archive-index.json: {missing_archive}"
+            f"Gate G5 failure: {len(missing_archive)} installed Copyleft SRPM(s) lack a verified "
+            f"bundled archive entry with valid bundle SHA-256: {missing_archive}"
         )
 
     dual_exempt_entries = [
@@ -657,6 +697,7 @@ def build_rpm_copyleft_source_manifest(
         "gpl_lgpl_source_package_count": len(source_entries),
         "copyleft_srpms_archived_count": len(source_entries) - len(missing_archive),
         "copyleft_srpms_missing_archive_count": len(missing_archive),
+        "gate_g5_complete_archive_enforced": require_complete_archive,
         "deduplicated_base_srpm_release_tag": recipe.base_srpm_release_tag(),
         "srpm_archive_summary": (
             {
