@@ -10,8 +10,8 @@ window.OPENELS_DATA = {
   "roadmapUrl": "https://github.com/open-els/openels/blob/main/docs/PHASE2_4_MULTI_ELS_PLAN.md",
   "snapshotDate": "20261216T110000Z",
   "snapshotDateIso": "2026-12-16",
-  "totalSeries": 7,
-  "totalImmutableTags": 15,
+  "totalSeries": 8,
+  "totalImmutableTags": 16,
   "oidcIssuer": "https://token.actions.githubusercontent.com",
   "oidcIdentityRegex": "^https://github\\.com/open-els/openels/\\.github/workflows/release\\.yml@refs/heads/main$",
   "nonAffiliation": "OpenELS is an independent community project and is not affiliated with, sponsored by, or endorsed by Oracle, Canonical, Debian, Red Hat, AlmaLinux, Percona, The PHP Group, or CloudLinux/TuxCare.",
@@ -343,6 +343,45 @@ window.OPENELS_DATA = {
       "upstreamRefLabel": "Debian Security Tracker (bookworm-security)",
       "upstreamRefUrl": "https://security-tracker.debian.org/tracker/source-package/redis",
       "officialReplaceFrom": "redis:7.0.15"
+    },
+    {
+      "id": "postgres-13",
+      "productType": "postgres",
+      "name": "PostgreSQL 13 Compat",
+      "shortName": "PostgreSQL 13",
+      "series": "13",
+      "repository": "ghcr.io/open-els/postgres-compat",
+      "architectures": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "label": "standard",
+          "immutableTag": "13.23-11.el9_9-r1",
+          "floatingTag": "13",
+          "altFloatingTag": "13.23",
+          "dockerfile": "images/postgres/13/Dockerfile"
+        }
+      ],
+      "baseImage": "docker.io/library/almalinux:9-minimal",
+      "elMinor": "9.9",
+      "glibcVersion": "2.34",
+      "opensslSeries": "3.5.x",
+      "upstreamProvider": "AlmaLinux 9 AppStream (Full-Life)",
+      "upstreamVersion": "0:13.23-11.el9_9",
+      "baseVersion": "13.23",
+      "supportUntil": "2032-05",
+      "supportHorizon": "Through 2032-05 (AlmaLinux 9 Full-Life · OpenSSL 3.5.x)",
+      "postEolCveCount": 53,
+      "cveMetricLabel": "53 Post-EOL CVEs",
+      "license": "PostgreSQL",
+      "writtenOfferYears": 3,
+      "detailApi": "/api/v1/postgres/13.json",
+      "upstreamRefLabel": "AlmaLinux 9 Errata + OVAL",
+      "upstreamRefUrl": "https://errata.almalinux.org/9/errata.full.json",
+      "officialReplaceFrom": "postgres:13.23"
     }
   ],
   "apiEndpoints": [
@@ -383,6 +422,20 @@ window.OPENELS_DATA = {
             ],
             "upstream_provider": "Canonical Ubuntu 24.04 LTS (noble/main)",
             "detail_api": "/api/v1/nginx/1.24.json"
+          },
+          {
+            "product_type": "postgres",
+            "series": "13",
+            "repository": "ghcr.io/open-els/postgres-compat",
+            "immutable_tags": [
+              "13.23-11.el9_9-r1"
+            ],
+            "floating_tags": [
+              "13",
+              "13.23"
+            ],
+            "upstream_provider": "AlmaLinux 9 AppStream (Full-Life)",
+            "detail_api": "/api/v1/postgres/13.json"
           },
           {
             "product_type": "redis",
@@ -788,6 +841,85 @@ window.OPENELS_DATA = {
           "written_offer_years": 3
         },
         "disclaimer": "Independent community build of BSD-3-Clause Redis 7.0; not affiliated with or endorsed by Redis Ltd. or the Debian Project."
+      }
+    },
+    {
+      "path": "/api/v1/postgres/13.json",
+      "desc": "AlmaLinux 9 Full-Life PostgreSQL 13 locked RPM/SRPM hashes, OpenSSL 3.5.x PQC boundary, and pre-start glibc collation guard",
+      "descZh": "PostgreSQL 13 AlmaLinux 9 Full-Life 锁定 RPM/SRPM、OpenSSL 3.5.x 与启动前 glibc 排序规则熔断元数据",
+      "sample": {
+        "schema_version": 1,
+        "product_type": "postgres",
+        "series": "13",
+        "recipe": "recipes/postgres/13.yaml",
+        "repository": "ghcr.io/open-els/postgres-compat",
+        "architectures": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "tags": {
+          "immutable": "13.23-11.el9_9-r1",
+          "floating": [
+            "13",
+            "13.23"
+          ]
+        },
+        "base_image": {
+          "repository": "docker.io/library/almalinux",
+          "tag": "9-minimal",
+          "digest": "sha256:4af44be4e5e2a369bec919a213a7c372207f5532f33fff29634ea272ec85b46e",
+          "el_major": 9,
+          "el_minor": "9.9",
+          "glibc_version": "2.34",
+          "openssl_series": "3.5",
+          "gpg_key_url": "https://repo.almalinux.org/almalinux/RPM-GPG-KEY-AlmaLinux-9",
+          "gpg_key_fingerprint": "BF18AC2876178908D6E71267D36CB86CB86B3716"
+        },
+        "upstream": {
+          "provider": "AlmaLinux 9 AppStream (Full-Life)",
+          "maintenance_tier": "tier1_enterprise_lts",
+          "maintenance_note": "Non-modular RHEL/AlmaLinux 9 Full-Life PostgreSQL 13 RPM stream with enterprise security backports through 2032-05-31 and system OpenSSL 3.5.x (supports hybrid PQC X25519MLKEM768; does not claim CNSA 2.0 compliance).",
+          "support_until": "2032-05",
+          "source_name": "postgresql",
+          "repo_ids": [
+            "baseos",
+            "appstream"
+          ],
+          "module_stream": null,
+          "package_evr": "0:13.23-11.el9_9",
+          "upstream_base_version": "13.23",
+          "eol_baseline_evr": "0:13.23-1.el9_7",
+          "errata_feed_url": "https://errata.almalinux.org/9/errata.full.json",
+          "oval_url": "https://security.almalinux.org/oval/org.almalinux.alsa-9.xml",
+          "primary_srpm": {
+            "filename": "postgresql-13.23-11.el9_9.src.rpm",
+            "repo_id": "appstream",
+            "url": "https://vault.almalinux.org/9.9/AppStream/Source/Packages/postgresql-13.23-11.el9_9.src.rpm",
+            "sha256": "631b9c9f863535fe734e5a6bffb35607812c607f06b846390310d5000e5932ad"
+          },
+          "recent_alsas": [
+            "ALSA-2026:106276",
+            "ALSA-2026:69607",
+            "ALSA-2026:52395",
+            "ALSA-2026:27741",
+            "ALSA-2026:3730"
+          ],
+          "post_eol_cve_count": 53
+        },
+        "deduplicated_base_srpm_release_tag": "srpms-almalinux9-4af44be4e5e2",
+        "known_limitations": [
+          "Built on AlmaLinux 9.9 (glibc 2.34). Migrating an existing PostgreSQL 13 PGDATA volume from Debian/Ubuntu (e.g. glibc 2.31 or 2.36) is blocked by default via the pre-start collation guard to prevent silent B-tree/UNIQUE index corruption; use logical pg_dumpall migration or follow the documented PostgreSQL 13 REINDEX + ALTER COLLATION REFRESH VERSION + openels-stamp-pgdata procedure.",
+          "Includes system OpenSSL 3.5.x supporting hybrid post-quantum TLS 1.3 key exchange (X25519MLKEM768) when peers negotiate it, mitigating harvest-now-decrypt-later (HNDL) risk; this does not constitute NSA CNSA 2.0 compliance.",
+          "Includes postgresql-contrib extensions (pg_stat_statements, pgcrypto, uuid-ossp, pg_trgm, hstore); third-party binary extensions such as PostGIS or pgvector are not bundled."
+        ],
+        "licensing": {
+          "primary_license": "PostgreSQL",
+          "entrypoint_upstream": "https://github.com/docker-library/postgres",
+          "entrypoint_commit": "5f4fd2610c1a678ef1bc7ec2962e39f32d895387",
+          "entrypoint_license": "MIT",
+          "written_offer_years": 3
+        },
+        "disclaimer": "Independent community build of PostgreSQL 13; not affiliated with or endorsed by the PostgreSQL Global Development Group (PGDG), AlmaLinux OS Foundation, or Red Hat, Inc."
       }
     }
   ]

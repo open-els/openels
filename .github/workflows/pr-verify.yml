@@ -15,6 +15,7 @@ on:
           - mysql-8.0
           - nginx-1.24
           - redis-7.0
+          - postgres-13
           - runtime-all
           - runtime-7.4
           - runtime-8.0
@@ -65,8 +66,8 @@ jobs:
         run: |
           set -eu
           shellcheck -S info images/common/openels-guard.sh
-          find images/mysql images/nginx images/redis -type f \
-            \( -name 'docker-entrypoint.sh' -o -path '*/entrypoint.d/*.sh' \) -print0 \
+          find images/mysql images/nginx images/redis images/postgres -type f \
+            \( -name 'docker-entrypoint.sh' -o -name 'openels-stamp-pgdata' -o -path '*/entrypoint.d/*.sh' \) -print0 \
             | xargs -0 shellcheck -S info
           shellcheck -S warning -e SC1090,SC2038 \
             images/runtime-php/common/scripts/docker-php-entrypoint \
@@ -93,19 +94,21 @@ jobs:
           uv run --project tools python - <<'PY'
           import json, os, subprocess
           from pathlib import Path
-          from openels.models import MysqlRecipe, NginxRecipe, RedisRecipe, RuntimePhpRecipe, load_all_recipes
+          from openels.models import MysqlRecipe, NginxRecipe, PostgresRecipe, RedisRecipe, RuntimePhpRecipe, load_all_recipes
 
           recipes = [r for _, r in load_all_recipes(Path("."))]
           php_series = sorted(r.series for r in recipes if isinstance(r, RuntimePhpRecipe))
           mysql_series = sorted(r.series for r in recipes if isinstance(r, MysqlRecipe))
           nginx_series = sorted(r.series for r in recipes if isinstance(r, NginxRecipe))
           redis_series = sorted(r.series for r in recipes if isinstance(r, RedisRecipe))
+          postgres_series = sorted(r.series for r in recipes if isinstance(r, PostgresRecipe))
 
           event = os.environ["EVENT_NAME"]
           selected_mysql: set[str] = set()
           selected_php: set[str] = set()
           selected_nginx: set[str] = set()
           selected_redis: set[str] = set()
+          selected_postgres: set[str] = set()
 
           if event == "workflow_dispatch":
               st = os.environ.get("INPUT_STACK", "all")
@@ -114,12 +117,15 @@ jobs:
                   selected_php.update(php_series)
                   selected_nginx.update(nginx_series)
                   selected_redis.update(redis_series)
+                  selected_postgres.update(postgres_series)
               elif st.startswith("mysql-"):
                   selected_mysql.add(st.removeprefix("mysql-"))
               elif st.startswith("nginx-"):
                   selected_nginx.add(st.removeprefix("nginx-"))
               elif st.startswith("redis-"):
                   selected_redis.add(st.removeprefix("redis-"))
+              elif st.startswith("postgres-"):
+                  selected_postgres.add(st.removeprefix("postgres-"))
               elif st == "runtime-all":
                   selected_php.update(php_series)
               elif st.startswith("runtime-"):
@@ -138,6 +144,7 @@ jobs:
                       selected_php.update(php_series)
                       selected_nginx.update(nginx_series)
                       selected_redis.update(redis_series)
+                      selected_postgres.update(postgres_series)
                       break
                   if f.startswith(("recipes/mysql/", "images/mysql/", "tests/test_mysql80_container.py")):
                       selected_mysql.update(mysql_series)
@@ -145,6 +152,8 @@ jobs:
                       selected_nginx.update(nginx_series)
                   if f.startswith(("recipes/redis/", "images/redis/", "tests/test_redis_container.py")):
                       selected_redis.update(redis_series)
+                  if f.startswith(("recipes/postgres/", "images/postgres/", "tests/test_postgres_container.py")):
+                      selected_postgres.update(postgres_series)
                   if f.startswith(("images/runtime-php/templates/", "images/runtime-php/common/", "tests/test_runtime_php_container.py")):
                       selected_php.update(php_series)
                   for s in php_series:
@@ -215,6 +224,19 @@ jobs:
                       "stack_type": "redis",
                       "series": s,
                       "label": f"redis-{s}",
+                      "arch": arch,
+                      "runner": runner,
+                      "trivy_arch": trivy_arch,
+                      "trivy_sha256": trivy_sha,
+                      "syft_arch": syft_arch,
+                      "syft_sha256": syft_sha,
+                  })
+          for s in sorted(selected_postgres):
+              for arch, runner, trivy_arch, trivy_sha, syft_arch, syft_sha in arches:
+                  include.append({
+                      "stack_type": "postgres",
+                      "series": s,
+                      "label": f"postgres-{s}",
                       "arch": arch,
                       "runner": runner,
                       "trivy_arch": trivy_arch,
@@ -343,6 +365,26 @@ jobs:
           set -eux
           OPENELS_REDIS70_IMAGE="openels-pr/redis-compat:${SERIES}" \
             uv run --project tools pytest -v -m container tests/test_redis_container.py
+
+      - name: Build PostgreSQL ${{ matrix.series }} Compat image (native ${{ matrix.arch }})
+        if: matrix.stack_type == 'postgres'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images
+          file: images/postgres/${{ matrix.series }}/Dockerfile
+          load: true
+          tags: openels-pr/postgres-compat:${{ matrix.series }}
+          cache-from: type=gha,scope=postgres-${{ matrix.series }}-${{ matrix.arch }}
+          cache-to: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=gha,mode=max,scope=postgres-{0}-{1}', matrix.series, matrix.arch) || '' }}
+
+      - name: Run PostgreSQL ${{ matrix.series }} G1-G5 QA suite (incl. cross-glibc guard & OpenSSL 3.5)
+        if: matrix.stack_type == 'postgres'
+        env:
+          SERIES: ${{ matrix.series }}
+        run: |
+          set -eux
+          OPENELS_POSTGRES13_IMAGE="openels-pr/postgres-compat:${SERIES}" \
+            uv run --project tools pytest -v -m container tests/test_postgres_container.py
 
       - name: Build OpenELS for PHP ${{ matrix.series }} CLI image (native ${{ matrix.arch }})
         if: matrix.stack_type == 'runtime-php'

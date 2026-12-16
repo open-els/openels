@@ -160,3 +160,17 @@ def redis70_image() -> str:
         timeout=900,
     )
     return tag
+
+
+@pytest.fixture(scope="session")
+def postgres13_image() -> str:
+    override = os.environ.get("OPENELS_POSTGRES13_IMAGE")
+    if override:
+        return override
+    tag = "openels-test/postgres-compat:13"
+    run_cmd(
+        ["docker", "build", "-f", "postgres/13/Dockerfile", "-t", tag, "."],
+        cwd=REPO_ROOT / "images",
+        timeout=900,
+    )
+    return tag

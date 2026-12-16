@@ -9,6 +9,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from openels.models import (
     MysqlRecipe,
     NginxRecipe,
+    PostgresRecipe,
     RedisRecipe,
     RuntimePhpRecipe,
     atomic_write_text,
@@ -51,6 +52,7 @@ def _build_website_data_js(
     php_items: list[tuple[RuntimePhpRecipe, dict[str, object]]],
     nginx_items: list[tuple[NginxRecipe, dict[str, object]]],
     redis_items: list[tuple[RedisRecipe, dict[str, object]]],
+    postgres_items: list[tuple[PostgresRecipe, dict[str, object]]],
     catalog_payload: dict[str, object],
 ) -> str:
     stacks: list[dict[str, object]] = []
@@ -254,10 +256,59 @@ def _build_website_data_js(
             }
         )
 
+    for recipe, _payload in sorted(
+        postgres_items, key=lambda item: _series_sort_key(item[0].series), reverse=True
+    ):
+        alt_floating = (
+            recipe.tags.floating[1] if len(recipe.tags.floating) > 1 else recipe.tags.floating[0]
+        )
+        stacks.append(
+            {
+                "id": f"postgres-{recipe.series}",
+                "productType": recipe.product_type,
+                "name": f"PostgreSQL {recipe.series} Compat",
+                "shortName": f"PostgreSQL {recipe.series}",
+                "series": recipe.series,
+                "repository": recipe.full_image_repo(),
+                "architectures": recipe.architectures,
+                "variants": [
+                    {
+                        "id": "standard",
+                        "label": "standard",
+                        "immutableTag": recipe.tags.immutable,
+                        "floatingTag": recipe.tags.floating[0],
+                        "altFloatingTag": alt_floating,
+                        "dockerfile": f"images/postgres/{recipe.series}/Dockerfile",
+                    }
+                ],
+                "baseImage": f"{recipe.base_image.repository}:{recipe.base_image.tag}",
+                "elMinor": recipe.base_image.el_minor,
+                "glibcVersion": recipe.base_image.glibc_version,
+                "opensslSeries": f"{recipe.base_image.openssl_series}.x",
+                "upstreamProvider": recipe.upstream.provider,
+                "upstreamVersion": recipe.upstream.package_evr,
+                "baseVersion": recipe.upstream.upstream_base_version,
+                "supportUntil": recipe.upstream.support_until,
+                "supportHorizon": (
+                    f"Through {recipe.upstream.support_until} "
+                    f"(AlmaLinux {recipe.base_image.el_major} Full-Life · OpenSSL {recipe.base_image.openssl_series}.x)"
+                ),
+                "postEolCveCount": recipe.upstream.post_eol_cve_count,
+                "cveMetricLabel": f"{recipe.upstream.post_eol_cve_count} Post-EOL CVEs",
+                "license": recipe.licensing.primary_license,
+                "writtenOfferYears": recipe.licensing.written_offer_years,
+                "detailApi": f"/api/v1/postgres/{recipe.series}.json",
+                "upstreamRefLabel": f"AlmaLinux {recipe.base_image.el_major} Errata + OVAL",
+                "upstreamRefUrl": recipe.upstream.errata_feed_url,
+                "officialReplaceFrom": f"postgres:{recipe.upstream.upstream_base_version}",
+            }
+        )
+
     mysql_by_series = {r.series: p for r, p in mysql_items}
     php_by_series = {r.series: p for r, p in php_items}
     nginx_by_series = {r.series: p for r, p in nginx_items}
     redis_by_series = {r.series: p for r, p in redis_items}
+    postgres_by_series = {r.series: p for r, p in postgres_items}
 
     api_endpoints: list[dict[str, object]] = [
         {
@@ -312,6 +363,15 @@ def _build_website_data_js(
                 "sample": redis_by_series["7.0"],
             }
         )
+    if "13" in postgres_by_series:
+        api_endpoints.append(
+            {
+                "path": "/api/v1/postgres/13.json",
+                "desc": "AlmaLinux 9 Full-Life PostgreSQL 13 locked RPM/SRPM hashes, OpenSSL 3.5.x PQC boundary, and pre-start glibc collation guard",
+                "descZh": "PostgreSQL 13 AlmaLinux 9 Full-Life 锁定 RPM/SRPM、OpenSSL 3.5.x 与启动前 glibc 排序规则熔断元数据",
+                "sample": postgres_by_series["13"],
+            }
+        )
 
     latest_snapshot = max(snapshots) if snapshots else "20261214T120000Z"
     snapshot_iso = f"{latest_snapshot[0:4]}-{latest_snapshot[4:6]}-{latest_snapshot[6:8]}"
@@ -363,6 +423,7 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
     php_items: list[tuple[RuntimePhpRecipe, dict[str, object]]] = []
     nginx_items: list[tuple[NginxRecipe, dict[str, object]]] = []
     redis_items: list[tuple[RedisRecipe, dict[str, object]]] = []
+    postgres_items: list[tuple[PostgresRecipe, dict[str, object]]] = []
 
     mysql_env = _make_jinja_env(repo_root / "images" / "mysql" / "templates")
     runtime_env = _make_jinja_env(repo_root / "images" / "runtime-php" / "templates")
@@ -370,6 +431,8 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
     nginx_env = _make_jinja_env(nginx_tmpl_dir) if nginx_tmpl_dir.is_dir() else None
     redis_tmpl_dir = repo_root / "images" / "redis" / "templates"
     redis_env = _make_jinja_env(redis_tmpl_dir) if redis_tmpl_dir.is_dir() else None
+    postgres_tmpl_dir = repo_root / "images" / "postgres" / "templates"
+    postgres_env = _make_jinja_env(postgres_tmpl_dir) if postgres_tmpl_dir.is_dir() else None
 
     for recipe_path, recipe in load_all_recipes(repo_root):
         validate_repo_references(repo_root, recipe)
@@ -651,6 +714,78 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                 }
             )
 
+        elif isinstance(recipe, PostgresRecipe):
+            if postgres_env is None:
+                raise FileNotFoundError(
+                    f"Missing PostgreSQL Dockerfile template directory: {postgres_tmpl_dir}"
+                )
+            tmpl = postgres_env.get_template("Dockerfile.j2")
+            dockerfile_content = tmpl.render(recipe=recipe)
+            dockerfile_path = _assert_inside_repo(
+                repo_root, repo_root / "images" / "postgres" / recipe.series / "Dockerfile"
+            )
+            artifacts.append(RenderedArtifact(path=dockerfile_path, content=dockerfile_content))
+
+            api_payload = {
+                "schema_version": 1,
+                "product_type": recipe.product_type,
+                "series": recipe.series,
+                "recipe": rel_recipe,
+                "repository": recipe.full_image_repo(),
+                "architectures": recipe.architectures,
+                "tags": {
+                    "immutable": recipe.tags.immutable,
+                    "floating": recipe.tags.floating,
+                },
+                "base_image": recipe.base_image.model_dump(),
+                "upstream": {
+                    "provider": recipe.upstream.provider,
+                    "maintenance_tier": recipe.upstream.maintenance_tier,
+                    "maintenance_note": recipe.upstream.maintenance_note,
+                    "support_until": recipe.upstream.support_until,
+                    "source_name": recipe.upstream.source_name,
+                    "repo_ids": recipe.upstream.repo_ids,
+                    "module_stream": recipe.upstream.module_stream,
+                    "package_evr": recipe.upstream.package_evr,
+                    "upstream_base_version": recipe.upstream.upstream_base_version,
+                    "eol_baseline_evr": recipe.upstream.eol_baseline_evr,
+                    "errata_feed_url": recipe.upstream.errata_feed_url,
+                    "oval_url": recipe.upstream.oval_url,
+                    "primary_srpm": recipe.upstream.primary_srpm.model_dump(),
+                    "recent_alsas": recipe.upstream.recent_alsas,
+                    "post_eol_cve_count": recipe.upstream.post_eol_cve_count,
+                },
+                "deduplicated_base_srpm_release_tag": recipe.base_srpm_release_tag(),
+                "known_limitations": [
+                    f"Built on AlmaLinux {recipe.base_image.el_minor} (glibc {recipe.base_image.glibc_version}). Migrating an existing PostgreSQL {recipe.series} PGDATA volume from Debian/Ubuntu (e.g. glibc 2.31 or 2.36) is blocked by default via the pre-start collation guard to prevent silent B-tree/UNIQUE index corruption; use logical pg_dumpall migration or follow the documented PostgreSQL {recipe.series} REINDEX + ALTER COLLATION REFRESH VERSION + openels-stamp-pgdata procedure.",
+                    f"Includes system OpenSSL {recipe.base_image.openssl_series}.x supporting hybrid post-quantum TLS 1.3 key exchange (X25519MLKEM768) when peers negotiate it, mitigating harvest-now-decrypt-later (HNDL) risk; this does not constitute NSA CNSA 2.0 compliance.",
+                    "Includes postgresql-contrib extensions (pg_stat_statements, pgcrypto, uuid-ossp, pg_trgm, hstore); third-party binary extensions such as PostGIS or pgvector are not bundled.",
+                ],
+                "licensing": recipe.licensing.model_dump(),
+                "disclaimer": (
+                    f"Independent community build of PostgreSQL {recipe.series}; "
+                    "not affiliated with or endorsed by the PostgreSQL Global Development Group (PGDG), "
+                    "AlmaLinux OS Foundation, or Red Hat, Inc."
+                ),
+            }
+            api_path = _assert_inside_repo(
+                repo_root,
+                repo_root / "website" / "public" / "api" / "v1" / "postgres" / f"{recipe.series}.json",
+            )
+            artifacts.append(RenderedArtifact(path=api_path, content=_json_dumps(api_payload)))
+            postgres_items.append((recipe, api_payload))
+            catalog_entries.append(
+                {
+                    "product_type": recipe.product_type,
+                    "series": recipe.series,
+                    "repository": recipe.full_image_repo(),
+                    "immutable_tags": [recipe.tags.immutable],
+                    "floating_tags": recipe.tags.floating,
+                    "upstream_provider": recipe.upstream.provider,
+                    "detail_api": f"/api/v1/postgres/{recipe.series}.json",
+                }
+            )
+
     catalog_payload = {
         "schema_version": 1,
         "project": "OpenELS",
@@ -668,7 +803,9 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
     artifacts.append(
         RenderedArtifact(
             path=website_data_path,
-            content=_build_website_data_js(mysql_items, php_items, nginx_items, redis_items, catalog_payload),
+            content=_build_website_data_js(
+                mysql_items, php_items, nginx_items, redis_items, postgres_items, catalog_payload
+            ),
         )
     )
     return artifacts

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import gzip
 import lzma
 import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import cmp_to_key
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from urllib.parse import urljoin, urlparse
 
@@ -15,15 +16,21 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from openels.models import (
+    ALLOWED_ALMALINUX_ERRATA_HOSTS,
+    ALLOWED_ALMALINUX_OVAL_HOSTS,
+    ALLOWED_ALMALINUX_REPO_HOSTS,
     ALLOWED_CHANGELOG_HOSTS,
     ALLOWED_DEBIAN_SOURCE_HOSTS,
     ALLOWED_DEBIAN_TRACKER_HOSTS,
+    ALSA_ID_STRICT_RE,
     BASE_IMAGE_REPO_RE,
     COMMIT_RE,
     CVE_ID_RE,
     DIGEST_RE,
     DLA_ID_RE,
     GHSA_ID_RE,
+    MAJOR_SERIES_RE,
+    OCI_PLATFORM_TO_RPM_ARCH,
     PATCH_LEVEL_RE,
     RECIPE_ADAPTER,
     SAFE_FILENAME_RE,
@@ -32,9 +39,12 @@ from openels.models import (
     SAFE_TAG_RE,
     SERIES_RE,
     SNAPSHOT_RE,
+    AlmalinuxLockedRpmRef,
+    AlmalinuxSrpmRef,
     DebianSourceFileRef,
     MysqlRecipe,
     NginxRecipe,
+    PostgresRecipe,
     Recipe,
     RedisRecipe,
     RuntimePhpRecipe,
@@ -44,6 +54,16 @@ from openels.models import (
     load_all_recipes,
     validate_strict_https_url,
 )
+from openels.rpm_utils import (
+    RPM_MODULE_REL_RE,
+    compare_rpm_evr,
+    extract_rpm_upstream_version,
+    format_el_immutable_tag,
+    parse_almalinux_oval_xml,
+    parse_primary_xml,
+    parse_repomd_xml,
+    split_rpm_evr,
+)
 
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b")
 GHSA_RE = re.compile(r"\bGHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}\b")
@@ -52,7 +72,7 @@ DEBIAN_VER_RE = re.compile(r"^(?:\d+:)?(\d+\.\d+\.\d+)-\d+~?(deb\d+u\d+)$")
 PATCH_RE = re.compile(r"debian/patches/([A-Za-z0-9._-]+\.patch)")
 BACKPORT_RE = re.compile(r"^Backported from ([0-9.]+)", re.MULTILINE)
 UBUNTU_VER_RE = re.compile(r"^(\d+\.\d+\.\d+)-\d+ubuntu\d+\.(\d+\.\d+)\.(\d+)$")
-RECIPE_REL_PATH_RE = re.compile(r"^recipes/[a-z0-9_-]+/\d+\.\d+\.yaml$")
+RECIPE_REL_PATH_RE = re.compile(r"^recipes/[a-z0-9_-]+/\d+(?:\.\d+)?\.yaml$")
 ALLOWED_LAUNCHPAD_API_HOSTS = frozenset({"api.launchpad.net"})
 ALLOWED_UBUNTU_SECURITY_HOSTS = frozenset({"ubuntu.com", "www.ubuntu.com"})
 ALLOWED_GITHUB_API_HOSTS = frozenset({"api.github.com"})
@@ -373,6 +393,60 @@ class DebianWatchResult(BaseModel):
         return dlas
 
 
+class AlmalinuxWatchResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipe_path: str
+    series: str
+    el_major: int
+    el_minor: str
+    module_stream: str | None = None
+    current_evr: str
+    latest_evr: str
+    evaluated_evr: str
+    update_available: bool
+    locked_rpms: list[AlmalinuxLockedRpmRef] = Field(default_factory=list)
+    primary_srpm: AlmalinuxSrpmRef | None = None
+    recent_alsas: list[str] = Field(default_factory=list)
+    post_eol_cves: list[str] = Field(default_factory=list)
+    verified_fixed_cves: list[str] = Field(default_factory=list)
+    oval_cross_check: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("recipe_path")
+    @classmethod
+    def check_recipe_path(cls, v: str) -> str:
+        return _validate_recipe_rel_path(v)
+
+    @field_validator("series")
+    @classmethod
+    def check_series(cls, v: str) -> str:
+        if not (MAJOR_SERIES_RE.match(v) or SERIES_RE.match(v)):
+            raise ValueError(f"Invalid series: {v!r}")
+        return v
+
+    @field_validator("current_evr", "latest_evr", "evaluated_evr")
+    @classmethod
+    def check_evr(cls, v: str) -> str:
+        split_rpm_evr(v)
+        return v
+
+    @field_validator("recent_alsas")
+    @classmethod
+    def check_alsas(cls, alsas: list[str]) -> list[str]:
+        for aid in alsas:
+            if not ALSA_ID_STRICT_RE.match(aid):
+                raise ValueError(f"Invalid ALSA ID: {aid!r}")
+        return alsas
+
+    @field_validator("post_eol_cves", "verified_fixed_cves")
+    @classmethod
+    def check_cves(cls, cves: list[str]) -> list[str]:
+        for cid in cves:
+            if not CVE_ID_RE.match(cid):
+                raise ValueError(f"Invalid CVE ID: {cid!r}")
+        return cves
+
+
 class WatchReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -382,6 +456,7 @@ class WatchReport(BaseModel):
     runtime_php: list[RuntimePhpWatchResult] = Field(default_factory=list)
     nginx: list[MysqlWatchResult] = Field(default_factory=list)
     redis: list[DebianWatchResult] = Field(default_factory=list)
+    postgres: list[AlmalinuxWatchResult] = Field(default_factory=list)
 
     @property
     def has_updates(self) -> bool:
@@ -389,6 +464,7 @@ class WatchReport(BaseModel):
             any(m.update_available for m in self.mysql)
             or any(n.update_available for n in self.nginx)
             or any(r.update_available for r in self.redis)
+            or any(pg.update_available for pg in self.postgres)
             or any(p.update_available and not p.history_rewritten for p in self.runtime_php)
         )
 
@@ -401,8 +477,8 @@ class BaseImageUpdate(BaseModel):
     tag: str
     current_digest: str
     latest_digest: str
-    current_snapshot: str
-    proposed_snapshot: str
+    current_snapshot: str | None = None
+    proposed_snapshot: str | None = None
     update_available: bool
 
     @field_validator("recipe_path")
@@ -433,8 +509,8 @@ class BaseImageUpdate(BaseModel):
 
     @field_validator("current_snapshot", "proposed_snapshot")
     @classmethod
-    def check_snapshot(cls, v: str) -> str:
-        if not SNAPSHOT_RE.match(v):
+    def check_snapshot(cls, v: str | None) -> str | None:
+        if v is not None and not SNAPSHOT_RE.match(v):
             raise ValueError(f"Invalid apt_snapshot: {v!r}")
         return v
 
@@ -967,9 +1043,251 @@ def watch_debian_recipe(
     )
 
 
+def _alsa_sort_key(alsa_id: str) -> tuple[int, int]:
+    parts = alsa_id.removeprefix("ALSA-").split(":")
+    return (int(parts[0]), int(parts[1])) if len(parts) == 2 else (0, 0)
+
+
+def _fetch_rpm_primary_for_watch(
+    client: httpx.Client,
+    repo_base_url: str,
+) -> list:
+    base = repo_base_url.rstrip("/")
+    r_md = _get_with_retry(
+        client, f"{base}/repodata/repomd.xml", allowed_hosts=ALLOWED_ALMALINUX_REPO_HOSTS
+    )
+    entries = parse_repomd_xml(r_md.content)
+    pri = entries.get("primary")
+    if pri is None:
+        raise RuntimeError(f"repomd.xml at {base} missing primary metadata")
+    r_pri = _get_with_retry(
+        client, f"{base}/{pri.href.lstrip('/')}", allowed_hosts=ALLOWED_ALMALINUX_REPO_HOSTS
+    )
+    if pri.href.endswith(".gz"):
+        xml_bytes = gzip.decompress(r_pri.content)
+    elif pri.href.endswith(".xz"):
+        xml_bytes = lzma.decompress(r_pri.content)
+    else:
+        xml_bytes = r_pri.content
+    return parse_primary_xml(xml_bytes)
+
+
+def watch_almalinux_recipe(
+    client: httpx.Client,
+    recipe_rel_path: str,
+    recipe: PostgresRecipe,
+    *,
+    pinned_only: bool = False,
+) -> AlmalinuxWatchResult:
+    """Watch AlmaLinux Errata JSON + OVAL XML + repodata using rpmvercmp and (name, arch, module_stream)."""
+    up = recipe.upstream
+    required_arches = [OCI_PLATFORM_TO_RPM_ARCH[a] for a in recipe.architectures]
+    target_names = sorted({r.name for r in up.locked_rpms})
+    target_name_set = set(target_names)
+
+    # 1. Fetch AlmaLinux Errata JSON and OVAL XML for two-source CVE cross-check
+    r_errata = _get_with_retry(client, up.errata_feed_url, allowed_hosts=ALLOWED_ALMALINUX_ERRATA_HOSTS)
+    errata_raw = r_errata.json()
+    errata_items = errata_raw.get("data", []) if isinstance(errata_raw, dict) else errata_raw
+
+    r_oval = _get_with_retry(client, up.oval_url, allowed_hosts=ALLOWED_ALMALINUX_OVAL_HOSTS)
+    oval_by_alsa = parse_almalinux_oval_xml(
+        r_oval.content, target_packages=target_name_set, module_stream=up.module_stream
+    )
+
+    # 2. Discover latest non-modular EVR from live AppStream repodata (unless pinned_only=True)
+    latest_evr = up.package_evr
+    latest_locked_rpms: list[AlmalinuxLockedRpmRef] = list(up.locked_rpms)
+    latest_primary_srpm: AlmalinuxSrpmRef = up.primary_srpm
+
+    if not pinned_only:
+        per_arch_candidates: dict[str, dict[str, list]] = {}
+        for arch in required_arches:
+            repo_base = (
+                f"https://repo.almalinux.org/almalinux/{recipe.base_image.el_major}/AppStream/{arch}/os"
+            )
+            pkgs = _fetch_rpm_primary_for_watch(client, repo_base)
+            by_evr: dict[str, list] = {}
+            for p in pkgs:
+                if p.name not in target_name_set or p.arch != arch:
+                    continue
+                if up.module_stream is None and p.is_modular:
+                    continue
+                if up.module_stream is not None and not p.is_modular:
+                    continue
+                if not p.version.startswith(f"{recipe.series}."):
+                    continue
+                by_evr.setdefault(p.evr, []).append(p)
+            per_arch_candidates[arch] = by_evr
+
+        # Intersect EVRs that have all required packages across ALL target architectures
+        complete_evrs: set[str] | None = None
+        for arch in required_arches:
+            arch_complete = {
+                evr
+                for evr, plist in per_arch_candidates[arch].items()
+                if {p.name for p in plist} >= target_name_set
+            }
+            complete_evrs = arch_complete if complete_evrs is None else (complete_evrs & arch_complete)
+
+        if complete_evrs:
+            sorted_evrs = sorted(complete_evrs, key=cmp_to_key(compare_rpm_evr))
+            newest_evr = sorted_evrs[-1]
+            if compare_rpm_evr(newest_evr, up.package_evr) > 0:
+                latest_evr = newest_evr
+                new_locked: list[AlmalinuxLockedRpmRef] = []
+                srpm_names: set[str] = set()
+                for arch in required_arches:
+                    by_name = {p.name: p for p in per_arch_candidates[arch][latest_evr]}
+                    for name in target_names:
+                        p = by_name[name]
+                        srpm_names.add(p.sourcerpm)
+                        new_locked.append(
+                            AlmalinuxLockedRpmRef(
+                                name=p.name,
+                                evr=p.evr,
+                                arch=arch,
+                                repo_id="appstream",
+                                filename=PurePosixPath(p.location_href).name,
+                                sha256=p.checksum,
+                                srpm=p.sourcerpm,
+                            )
+                        )
+                if len(srpm_names) != 1:
+                    raise RuntimeError(
+                        f"Expected single SRPM for {recipe_rel_path} @ {latest_evr}, got {srpm_names!r}"
+                    )
+                srpm_fname = next(iter(srpm_names))
+                src_base = (
+                    f"https://vault.almalinux.org/{recipe.base_image.el_minor}/AppStream/Source"
+                )
+                src_pkgs = _fetch_rpm_primary_for_watch(client, src_base)
+                srpm_match = next(
+                    (p for p in src_pkgs if PurePosixPath(p.location_href).name == srpm_fname),
+                    None,
+                )
+                if srpm_match is None:
+                    raise RuntimeError(
+                        f"SRPM {srpm_fname!r} not found in {src_base} for {recipe_rel_path}"
+                    )
+                latest_locked_rpms = new_locked
+                latest_primary_srpm = AlmalinuxSrpmRef(
+                    filename=srpm_fname,
+                    repo_id="appstream",
+                    url=f"{src_base}/{srpm_match.location_href.lstrip('/')}",
+                    sha256=srpm_match.checksum,
+                )
+
+    evaluated_evr = up.package_evr if pinned_only else latest_evr
+
+    # 3. Evaluate all post-EOL ALSA advisories strictly via (name, arch, module_stream) + rpmvercmp
+    matched_alsas: list[str] = []
+    post_eol_cves: set[str] = set()
+    verified_fixed_cves: set[str] = set()
+    oval_cross_check: dict[str, str] = {}
+
+    for err in errata_items:
+        alsa_id = str(err.get("id", "")).strip()
+        if not ALSA_ID_STRICT_RE.match(alsa_id):
+            continue
+        if err.get("type") != "security":
+            continue
+
+        # Collect per-arch fixed EVRs strictly matching target packages & module_stream
+        arch_evrs: dict[str, str] = {}
+        for pkg in err.get("packages", []):
+            pname = str(pkg.get("name", ""))
+            parch = str(pkg.get("arch", ""))
+            pmod = pkg.get("module")
+            if pname not in target_name_set or parch not in required_arches:
+                continue
+            p_epoch = str(pkg.get("epoch") or "0")
+            p_ver = str(pkg.get("version", ""))
+            p_rel = str(pkg.get("release", ""))
+            if not p_ver or not p_rel:
+                continue
+            is_mod = bool(pmod) or bool(RPM_MODULE_REL_RE.search(p_rel))
+            if up.module_stream is None and is_mod:
+                continue
+            if up.module_stream is not None:
+                if not is_mod:
+                    continue
+                if pmod and not str(pmod).startswith(f"{up.module_stream}:"):
+                    continue
+            if not p_ver.startswith(f"{recipe.series}."):
+                continue
+            evr_str = f"{p_epoch}:{p_ver}-{p_rel}"
+            prev = arch_evrs.get(parch)
+            if prev is None or compare_rpm_evr(evr_str, prev) > 0:
+                arch_evrs[parch] = evr_str
+
+        if not arch_evrs:
+            continue
+
+        # Must be strictly newer than EOL baseline and <= evaluated_evr across matched arches
+        max_adv_evr = max(arch_evrs.values(), key=cmp_to_key(compare_rpm_evr))
+        if compare_rpm_evr(max_adv_evr, up.eol_baseline_evr) <= 0:
+            continue
+        if compare_rpm_evr(evaluated_evr, max_adv_evr) < 0:
+            continue
+
+        matched_alsas.append(alsa_id)
+        err_cves = sorted(
+            {
+                str(ref.get("id", "")).strip()
+                for ref in err.get("references", [])
+                if ref.get("type") == "cve" and CVE_ID_RE.match(str(ref.get("id", "")).strip())
+            }
+        )
+        post_eol_cves.update(err_cves)
+
+        # Two-source OVAL verification: CVE is marked 'fixed' ONLY when BOTH errata JSON covers
+        # every target arch AND AlmaLinux OVAL confirms fixed EVR <= evaluated_evr on target arches
+        oval_def = oval_by_alsa.get(alsa_id)
+        all_arches_covered = all(a in arch_evrs for a in required_arches)
+        oval_confirmed = False
+        if oval_def is not None and all_arches_covered:
+            for pname, oval_evr, oval_arches in oval_def.package_fixes:
+                if pname in target_name_set and compare_rpm_evr(evaluated_evr, oval_evr) >= 0:
+                    if not oval_arches or all(a in oval_arches for a in required_arches):
+                        oval_confirmed = True
+                        break
+
+        for cid in err_cves:
+            if oval_confirmed and oval_def is not None and cid in oval_def.cves:
+                verified_fixed_cves.add(cid)
+                oval_cross_check[cid] = (
+                    f"{alsa_id} (Errata + AlmaLinux OVAL verified: {evaluated_evr} >= {max_adv_evr})"
+                )
+            elif cid not in verified_fixed_cves:
+                oval_cross_check.setdefault(
+                    cid,
+                    f"{alsa_id} (Errata lists fix in {max_adv_evr}, pending OVAL cross-check)",
+                )
+
+    recent_alsas = sorted(set(matched_alsas), key=_alsa_sort_key, reverse=True)
+    return AlmalinuxWatchResult(
+        recipe_path=recipe_rel_path,
+        series=recipe.series,
+        el_major=recipe.base_image.el_major,
+        el_minor=recipe.base_image.el_minor,
+        module_stream=up.module_stream,
+        current_evr=up.package_evr,
+        latest_evr=latest_evr,
+        evaluated_evr=evaluated_evr,
+        update_available=compare_rpm_evr(latest_evr, up.package_evr) > 0,
+        locked_rpms=latest_locked_rpms,
+        primary_srpm=latest_primary_srpm,
+        recent_alsas=recent_alsas,
+        post_eol_cves=sorted(post_eol_cves),
+        verified_fixed_cves=sorted(verified_fixed_cves),
+        oval_cross_check=oval_cross_check,
+    )
+
+
 def run_watch(
     repo_root: Path,
-    target: Literal["all", "mysql", "runtime-php", "nginx", "redis"] = "all",
+    target: Literal["all", "mysql", "runtime-php", "nginx", "redis", "postgres"] = "all",
     cross_check_limit: int = 25,
     *,
     pinned_only: bool = False,
@@ -979,6 +1297,7 @@ def run_watch(
     php_results: list[RuntimePhpWatchResult] = []
     nginx_results: list[MysqlWatchResult] = []
     redis_results: list[DebianWatchResult] = []
+    postgres_results: list[AlmalinuxWatchResult] = []
     ghsa_cache: dict[str, tuple[int, dict[str, object] | None]] = {}
 
     # Strictly separate authenticated GitHub API client from unauthenticated public HTTP client
@@ -1017,6 +1336,15 @@ def run_watch(
                         pinned_only=pinned_only,
                     )
                 )
+            elif isinstance(recipe, PostgresRecipe) and target in ("all", "postgres"):
+                postgres_results.append(
+                    watch_almalinux_recipe(
+                        public_client,
+                        rel,
+                        recipe,
+                        pinned_only=pinned_only,
+                    )
+                )
             elif isinstance(recipe, RuntimePhpRecipe) and target in ("all", "runtime-php"):
                 php_results.append(
                     watch_runtime_php_recipe(
@@ -1036,6 +1364,7 @@ def run_watch(
         runtime_php=php_results,
         nginx=nginx_results,
         redis=redis_results,
+        postgres=postgres_results,
     )
 
 
@@ -1075,7 +1404,7 @@ def apply_watch_report(
 
     # Phase 0: Reject duplicate recipe_path entries across the entire report
     seen_paths: set[str] = set()
-    for item in (*report.mysql, *report.runtime_php, *report.nginx, *report.redis):
+    for item in (*report.mysql, *report.runtime_php, *report.nginx, *report.redis, *report.postgres):
         if item.recipe_path in seen_paths:
             raise ValueError(f"Duplicate recipe_path in WatchReport: {item.recipe_path!r}")
         seen_paths.add(item.recipe_path)
@@ -1289,6 +1618,56 @@ def apply_watch_report(
             raise ValueError(f"Series mismatch for {r.recipe_path}: {validated.series} != {path.stem}")
         staged.append((path, yaml.safe_dump(raw, sort_keys=False, allow_unicode=True)))
 
+    for pg in report.postgres:
+        if not pg.update_available:
+            continue
+        path = _resolve_recipe_path(repo_root, pg.recipe_path)
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("product_type") != "postgres":
+            raise ValueError(f"Expected postgres recipe at {pg.recipe_path}")
+        current_recipe = RECIPE_ADAPTER.validate_python(raw)
+        if not isinstance(current_recipe, PostgresRecipe):
+            raise ValueError(f"Expected PostgresRecipe at {pg.recipe_path}")
+        if (
+            current_recipe.series != pg.series
+            or current_recipe.upstream.package_evr != pg.current_evr
+            or current_recipe.upstream.module_stream != pg.module_stream
+        ):
+            raise ValueError(f"Stale or mismatched postgres watch report for {pg.recipe_path}")
+        if compare_rpm_evr(pg.latest_evr, current_recipe.upstream.package_evr) <= 0:
+            raise ValueError(
+                f"Refusing non-forward PostgreSQL update for {pg.recipe_path}: "
+                f"{current_recipe.upstream.package_evr!r} -> {pg.latest_evr!r}"
+            )
+        new_base_ver = extract_rpm_upstream_version(pg.latest_evr)
+        if not new_base_ver.startswith(f"{current_recipe.series}."):
+            raise ValueError(
+                f"Refusing cross-series PostgreSQL update for {pg.recipe_path}: "
+                f"{pg.latest_evr!r} does not match series {current_recipe.series!r}"
+            )
+        if not pg.locked_rpms or pg.primary_srpm is None:
+            raise ValueError(
+                f"Refusing incomplete PostgreSQL watch report for {pg.recipe_path}: "
+                "missing locked_rpms or primary_srpm"
+            )
+        new_rev = 1
+        new_imm = format_el_immutable_tag(pg.latest_evr, new_rev)
+        if new_imm == current_recipe.tags.immutable:
+            new_rev = current_recipe.revision + 1
+            new_imm = format_el_immutable_tag(pg.latest_evr, new_rev)
+        raw["revision"] = new_rev
+        raw["upstream"]["package_evr"] = pg.latest_evr
+        raw["upstream"]["upstream_base_version"] = new_base_ver
+        raw["upstream"]["locked_rpms"] = [rpm.model_dump() for rpm in pg.locked_rpms]
+        raw["upstream"]["primary_srpm"] = pg.primary_srpm.model_dump()
+        raw["upstream"]["recent_alsas"] = pg.recent_alsas
+        raw["upstream"]["post_eol_cve_count"] = len(pg.post_eol_cves)
+        raw["tags"]["immutable"] = new_imm
+        validated = RECIPE_ADAPTER.validate_python(raw)
+        if validated.series != path.stem:
+            raise ValueError(f"Series mismatch for {pg.recipe_path}: {validated.series} != {path.stem}")
+        staged.append((path, yaml.safe_dump(raw, sort_keys=False, allow_unicode=True)))
+
     # Phase 3: Commit all validated changes atomically
     updated: list[Path] = []
     for path, content in staged:
@@ -1369,11 +1748,14 @@ def run_check_base(repo_root: Path) -> BaseWatchReport:
             latest_digest = _fetch_dockerhub_digest(
                 client, recipe.base_image.repository, recipe.base_image.tag
             )
-            proposed_snapshot = _resolve_verified_snapshot(client, recipe)
-            changed = (
-                latest_digest != recipe.base_image.digest
-                or proposed_snapshot != recipe.base_image.apt_snapshot
-            )
+            if isinstance(recipe, PostgresRecipe):
+                cur_snap = None
+                prop_snap = None
+                changed = latest_digest != recipe.base_image.digest
+            else:
+                cur_snap = recipe.base_image.apt_snapshot
+                prop_snap = _resolve_verified_snapshot(client, recipe)
+                changed = latest_digest != recipe.base_image.digest or prop_snap != cur_snap
             updates.append(
                 BaseImageUpdate(
                     recipe_path=rel,
@@ -1381,8 +1763,8 @@ def run_check_base(repo_root: Path) -> BaseWatchReport:
                     tag=recipe.base_image.tag,
                     current_digest=recipe.base_image.digest,
                     latest_digest=latest_digest,
-                    current_snapshot=recipe.base_image.apt_snapshot,
-                    proposed_snapshot=proposed_snapshot,
+                    current_snapshot=cur_snap,
+                    proposed_snapshot=prop_snap,
                     update_available=changed,
                 )
             )
@@ -1409,22 +1791,28 @@ def apply_base_report(repo_root: Path, report: BaseWatchReport) -> list[Path]:
         if not isinstance(raw, dict):
             raise ValueError(f"Recipe file {item.recipe_path} must be a YAML mapping")
         current_recipe = RECIPE_ADAPTER.validate_python(raw)
+        cur_snap = None if isinstance(current_recipe, PostgresRecipe) else current_recipe.base_image.apt_snapshot
         if (
             current_recipe.base_image.repository != item.repository
             or current_recipe.base_image.tag != item.tag
             or current_recipe.base_image.digest != item.current_digest
-            or current_recipe.base_image.apt_snapshot != item.current_snapshot
+            or cur_snap != item.current_snapshot
         ):
             raise ValueError(
                 f"Stale or mismatched BaseWatchReport for {item.recipe_path}: "
                 f"report expects ({item.repository}:{item.tag}@{item.current_digest}, snap={item.current_snapshot}) "
                 f"but recipe has ({current_recipe.base_image.repository}:{current_recipe.base_image.tag}@"
-                f"{current_recipe.base_image.digest}, snap={current_recipe.base_image.apt_snapshot})"
+                f"{current_recipe.base_image.digest}, snap={cur_snap})"
             )
         new_rev = current_recipe.revision + 1
         raw["revision"] = new_rev
         raw["base_image"]["digest"] = item.latest_digest
-        raw["base_image"]["apt_snapshot"] = item.proposed_snapshot
+        if not isinstance(current_recipe, PostgresRecipe):
+            if item.proposed_snapshot is None:
+                raise ValueError(
+                    f"BaseWatchReport for {item.recipe_path} missing proposed_snapshot for APT recipe"
+                )
+            raw["base_image"]["apt_snapshot"] = item.proposed_snapshot
 
         if isinstance(current_recipe, (MysqlRecipe, NginxRecipe)):
             raw["tags"]["immutable"] = format_mysql_immutable_tag(
@@ -1433,6 +1821,10 @@ def apply_base_report(repo_root: Path, report: BaseWatchReport) -> list[Path]:
         elif isinstance(current_recipe, RedisRecipe):
             raw["tags"]["immutable"] = format_debian_immutable_tag(
                 current_recipe.upstream.package_version, new_rev
+            )
+        elif isinstance(current_recipe, PostgresRecipe):
+            raw["tags"]["immutable"] = format_el_immutable_tag(
+                current_recipe.upstream.package_evr, new_rev
             )
         elif isinstance(current_recipe, RuntimePhpRecipe):
             raw["tags"]["immutable_template"] = format_runtime_immutable_template(

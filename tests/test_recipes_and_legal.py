@@ -16,9 +16,12 @@ from pydantic import ValidationError
 from openels.cli import build_parser
 from openels.models import (
     RECIPE_ADAPTER,
+    AlmalinuxLockedRpmRef,
+    AlmalinuxSrpmRef,
     DebianSourceFileRef,
     MysqlRecipe,
     NginxRecipe,
+    PostgresRecipe,
     RedisRecipe,
     RuntimePhpRecipe,
     SourceFileRef,
@@ -27,12 +30,21 @@ from openels.models import (
     validate_repo_references,
 )
 from openels.render import render_all
+from openels.rpm_utils import (
+    compare_rpm_evr,
+    evaluate_rpm_license,
+    format_el_immutable_tag,
+    parse_almalinux_oval_xml,
+    rpmvercmp,
+)
 from openels.sbom_vex import (
     _CONTAINER_DPKG_INSPECT_SCRIPT,
     build_gpl_source_manifest,
+    build_rpm_copyleft_source_manifest,
     generate_openvex,
     merge_custom_spdx,
     parse_dpkg_inspection_tsv,
+    parse_rpm_inspection_tsv,
 )
 from openels.verify_source import (
     _assert_allowed_response_url,
@@ -45,6 +57,7 @@ from openels.verify_source import (
 )
 from openels.watch import (
     ALLOWED_UBUNTU_SECURITY_HOSTS,
+    AlmalinuxWatchResult,
     BaseImageUpdate,
     BaseWatchReport,
     DebianWatchResult,
@@ -61,18 +74,20 @@ from openels.watch import (
     format_debian_immutable_tag,
     format_mysql_immutable_tag,
     parse_debian_sources_stanza,
+    watch_almalinux_recipe,
     watch_mysql_recipe,
 )
 
 ALLOWED_BASE_REPOS = {
     "docker.io/library/ubuntu",
     "docker.io/library/debian",
+    "docker.io/library/almalinux",
 }
 
 
 def test_all_committed_recipes_validate(repo_root: Path) -> None:
     recipes = load_all_recipes(repo_root)
-    assert len(recipes) >= 7
+    assert len(recipes) >= 8
     types = {(r.product_type, r.series) for _, r in recipes}
     assert ("mysql", "8.0") in types
     assert ("runtime-php", "7.4") in types
@@ -81,6 +96,7 @@ def test_all_committed_recipes_validate(repo_root: Path) -> None:
     assert ("runtime-php", "8.2") in types
     assert ("nginx", "1.24") in types
     assert ("redis", "7.0") in types
+    assert ("postgres", "13") in types
 
     for _, recipe in recipes:
         validate_repo_references(repo_root, recipe)
@@ -1265,7 +1281,7 @@ def test_bilingual_website_integrity_and_ssot_doc_consistency(repo_root: Path) -
     payload_str = data_js[idx + len(prefix) :].strip().rstrip(";")
     site_data = json.loads(payload_str)
     catalog = json.loads((pub / "api" / "v1" / "catalog.json").read_text(encoding="utf-8"))
-    assert site_data["totalSeries"] == len(catalog["stacks"]) == 7
+    assert site_data["totalSeries"] == len(catalog["stacks"]) == 8
     assert {s["repository"] for s in site_data["stacks"]} == {
         s["repository"] for s in catalog["stacks"]
     }
@@ -1330,3 +1346,331 @@ def test_bilingual_website_integrity_and_ssot_doc_consistency(repo_root: Path) -
         assert "Superseded" in phase01_md
         assert "docs/LEGAL_AND_COMPLIANCE.md" in phase01_md
         assert "docs/PHASE2_4_MULTI_ELS_PLAN.md" in phase01_md
+
+
+def test_rpmvercmp_and_evr_semantics() -> None:
+    # Standard numeric vs lexical ordering (11.el9_9 > 2.el9_9!)
+    assert compare_rpm_evr("0:13.23-11.el9_9", "0:13.23-2.el9_9") == 1
+    assert compare_rpm_evr("0:13.23-11.el9_9", "0:13.23-11.el9_9") == 0
+    assert compare_rpm_evr("0:13.23-6.el9_8", "0:13.23-11.el9_9") == -1
+    # Epoch precedence
+    assert compare_rpm_evr("1:1.0-1.el9", "0:99.0-99.el9") == 1
+    assert compare_rpm_evr("13.23-11.el9_9", "0:13.23-11.el9_9") == 0
+    # Tilde (~) sorts strictly before EOS; caret (^) sorts after EOS and before any char
+    assert rpmvercmp("13.23~rc1", "13.23") == -1
+    assert rpmvercmp("13.23", "13.23^git20261201") == -1
+    assert rpmvercmp("13.23^git20261201", "13.23.1") == -1
+    # Leading zeros & numeric > alpha
+    assert rpmvercmp("001", "1") == 0
+    assert rpmvercmp("1", "a") == 1
+    # Immutable tag formatting
+    assert format_el_immutable_tag("0:13.23-11.el9_9", 1) == "13.23-11.el9_9-r1"
+    assert format_el_immutable_tag("2:6.2.24-2.el9_9", 2) == "2.6.2.24-2.el9_9-r2"
+
+
+def test_spdx_fedora_license_expression_ast_parser() -> None:
+    # Critical regression: SPDX '-or-later' must NEVER be tokenized as boolean OR!
+    r_glibc = evaluate_rpm_license(
+        "LGPL-2.1-or-later AND BSD-3-Clause AND LGPL-2.1-or-later WITH GCC-exception-2.0 AND MIT"
+    )
+    assert r_glibc.requires_copyleft is True
+    assert r_glibc.parse_error is None
+
+    r_ca = evaluate_rpm_license("MIT AND GPL-2.0-or-later")
+    assert r_ca.requires_copyleft is True
+
+    # Genuine dual-licensed OR with permissive alternative (e.g. Perl, libcap)
+    r_perl = evaluate_rpm_license("GPL+ or Artistic")
+    assert r_perl.requires_copyleft is False
+    assert r_perl.contains_any_copyleft is True
+
+    r_libcap = evaluate_rpm_license("BSD or GPLv2")
+    assert r_libcap.requires_copyleft is False
+    assert r_libcap.contains_any_copyleft is True
+
+    # OR where BOTH branches are Copyleft still requires Copyleft
+    r_unistring = evaluate_rpm_license("GPLv2+ or LGPLv3+")
+    assert r_unistring.requires_copyleft is True
+
+    # AND binds tighter than OR, plus parenthesized dual-license AND mandatory MPLv2.0
+    r_ssl_pm = evaluate_rpm_license("(GPL+ or Artistic) and MPLv2.0")
+    assert r_ssl_pm.requires_copyleft is True
+
+    # Purely permissive licenses
+    for perm in ("PostgreSQL", "Apache-2.0", "MIT", "BSD", "Public Domain", "Python", "zlib and Boost"):
+        res = evaluate_rpm_license(perm)
+        assert res.requires_copyleft is False, f"Expected permissive for {perm!r}, got {res}"
+
+    # Malformed or empty expressions must fail closed (requires_copyleft=True)
+    for bad in ("", "   ", "(GPLv2 and", "MIT AND"):
+        res = evaluate_rpm_license(bad)
+        assert res.requires_copyleft is True
+        assert res.parse_error is not None
+
+
+def test_almalinux_oval_and_errata_cross_stream_isolation_and_openvex(repo_root: Path) -> None:
+    recipe = load_recipe(repo_root / "recipes/postgres/13.yaml")
+    assert isinstance(recipe, PostgresRecipe)
+
+    # Errata feed contains:
+    #  1) Non-modular PG 13 ALSA-2026:106276 (CVE-2026-6460 verified in OVAL, CVE-2026-99991 errata-only!)
+    #  2) Modular PG 15 ALSA-2026:105231 (MUST NOT bleed into PG 13!)
+    #  3) Pre-EOL baseline ALSA-2026:0491 (0:13.23-1.el9_7 == eol_baseline_evr, MUST be excluded!)
+    fake_errata = {
+        "schema_version": 1,
+        "data": [
+            {
+                "id": "ALSA-2026:0491",
+                "type": "security",
+                "references": [{"type": "cve", "id": "CVE-2025-12817"}],
+                "packages": [
+                    {"name": "postgresql-server", "epoch": "0", "version": "13.23", "release": "1.el9_7", "arch": "x86_64", "module": None},
+                    {"name": "postgresql-server", "epoch": "0", "version": "13.23", "release": "1.el9_7", "arch": "aarch64", "module": None},
+                ],
+            },
+            {
+                "id": "ALSA-2026:105231",
+                "type": "security",
+                "references": [{"type": "cve", "id": "CVE-2026-55555"}],
+                "packages": [
+                    {"name": "postgresql-server", "epoch": "0", "version": "15.20", "release": "1.module_el9.9.0+379+ba2165e5", "arch": "x86_64", "module": "postgresql:15:90500"},
+                    {"name": "postgresql-server", "epoch": "0", "version": "15.20", "release": "1.module_el9.9.0+379+ba2165e5", "arch": "aarch64", "module": "postgresql:15:90500"},
+                ],
+            },
+            {
+                "id": "ALSA-2026:106276",
+                "type": "security",
+                "references": [
+                    {"type": "cve", "id": "CVE-2026-6460"},
+                    {"type": "cve", "id": "CVE-2026-99991"},
+                ],
+                "packages": [
+                    {"name": "postgresql-server", "epoch": "0", "version": "13.23", "release": "11.el9_9", "arch": "x86_64", "module": None},
+                    {"name": "postgresql-server", "epoch": "0", "version": "13.23", "release": "11.el9_9", "arch": "aarch64", "module": None},
+                ],
+            },
+        ],
+    }
+
+    fake_oval = b"""<?xml version="1.0" encoding="UTF-8"?>
+<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"
+                  xmlns:linux="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux">
+  <definitions>
+    <definition id="oval:org.almalinux.alsa:def:2026106276" version="1" class="patch">
+      <metadata>
+        <title>ALSA-2026:106276: postgresql security update (Important)</title>
+        <reference ref_id="CVE-2026-6460" source="CVE"/>
+      </metadata>
+      <criteria>
+        <criterion test_ref="oval:t:1"/>
+      </criteria>
+    </definition>
+    <definition id="oval:org.almalinux.alsa:def:2026105231" version="1" class="patch">
+      <metadata>
+        <title>ALSA-2026:105231: postgresql:15 security update (Important)</title>
+        <reference ref_id="CVE-2026-55555" source="CVE"/>
+      </metadata>
+      <criteria>
+        <criterion test_ref="oval:t:2"/>
+      </criteria>
+    </definition>
+  </definitions>
+  <tests>
+    <linux:rpminfo_test id="oval:t:1"><linux:object object_ref="oval:o:1"/><linux:state state_ref="oval:s:1"/></linux:rpminfo_test>
+    <linux:rpminfo_test id="oval:t:2"><linux:object object_ref="oval:o:1"/><linux:state state_ref="oval:s:2"/></linux:rpminfo_test>
+  </tests>
+  <objects>
+    <linux:rpminfo_object id="oval:o:1"><linux:name>postgresql-server</linux:name></linux:rpminfo_object>
+  </objects>
+  <states>
+    <linux:rpminfo_state id="oval:s:1"><linux:evr operation="less than">0:13.23-11.el9_9</linux:evr><linux:arch>x86_64|aarch64</linux:arch></linux:rpminfo_state>
+    <linux:rpminfo_state id="oval:s:2"><linux:evr operation="less than">0:15.20-1.module_el9.9.0+379+ba2165e5</linux:evr><linux:arch>x86_64|aarch64</linux:arch></linux:rpminfo_state>
+  </states>
+</oval_definitions>"""
+
+    parsed_oval = parse_almalinux_oval_xml(fake_oval, {"postgresql-server"}, module_stream=None)
+    assert list(parsed_oval.keys()) == ["ALSA-2026:106276"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "errata.almalinux.org":
+            return httpx.Response(200, json=fake_errata)
+        if request.url.host == "security.almalinux.org":
+            return httpx.Response(200, content=fake_oval)
+        raise AssertionError(f"Unexpected URL: {request.url}")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = watch_almalinux_recipe(client, "recipes/postgres/13.yaml", recipe, pinned_only=True)
+    assert res.recent_alsas == ["ALSA-2026:106276"]
+    assert res.post_eol_cves == ["CVE-2026-6460", "CVE-2026-99991"]
+    # Only OVAL + Errata dual-confirmed CVE enters verified_fixed_cves
+    assert res.verified_fixed_cves == ["CVE-2026-6460"]
+
+    vex = generate_openvex(
+        recipe=recipe,
+        image_ref=f"{recipe.full_image_repo()}:{recipe.tags.immutable}",
+        image_digest="sha256:" + "e" * 64,
+        vuln_ids=res.post_eol_cves,
+        verified_fixed_ids=set(res.verified_fixed_cves),
+        advisory_details=res.oval_cross_check,
+    )
+    by_id = {s["vulnerability"]["name"]: s for s in vex["statements"]}
+    assert by_id["CVE-2026-6460"]["status"] == "fixed"
+    assert by_id["CVE-2026-99991"]["status"] == "under_investigation"
+    assert "pkg:rpm/almalinux/postgresql@" in by_id["CVE-2026-6460"]["products"][0]["subcomponents"][0]["@id"]
+
+
+def test_rpm_copyleft_manifest_enforces_100pct_archive_coverage(repo_root: Path) -> None:
+    recipe = load_recipe(repo_root / "recipes/postgres/13.yaml")
+    assert isinstance(recipe, PostgresRecipe)
+
+    tsv = "\n".join(
+        [
+            "gpg-pubkey\t0:d36cb86c-61e69359\t(none)\t(none)\tpubkey",
+            "postgresql-server\t0:13.23-11.el9_9\tx86_64\tpostgresql-13.23-11.el9_9.src.rpm\tPostgreSQL",
+            "glibc\t0:2.34-290.el9_9.3\tx86_64\tglibc-2.34-290.el9_9.3.src.rpm\tLGPL-2.1-or-later AND BSD-3-Clause",
+            "bash\t0:5.1.8-9.el9\tx86_64\tbash-5.1.8-9.el9.src.rpm\tGPLv3+",
+            "perl-Carp\t0:1.50-460.el9\tnoarch\tperl-Carp-1.50-460.el9.src.rpm\tGPL+ or Artistic",
+        ]
+    )
+    pkgs = parse_rpm_inspection_tsv(tsv)
+    assert len(pkgs) == 4  # gpg-pubkey skipped
+
+    # Missing bash SRPM must fail Gate G5 when require_complete_archive=True
+    incomplete_index = {
+        "schema_version": 1,
+        "base_image_digest": recipe.base_image.digest,
+        "base_release_tag": recipe.base_srpm_release_tag(),
+        "srpms": [
+            {
+                "filename": "glibc-2.34-290.el9_9.3.src.rpm",
+                "sha256": "1" * 64,
+                "size_bytes": 1234,
+                "repo_id": "baseos",
+                "layer": "incremental",
+                "archive_release_tag": "postgres-13.23-11.el9_9-r1",
+                "archive_asset_name": "postgres-13.23-11.el9_9-r1-incremental-copyleft-srpms.tar",
+                "upstream_url": "https://vault.almalinux.org/9.9/BaseOS/Source/Packages/glibc-2.34-290.el9_9.3.src.rpm",
+            }
+        ],
+    }
+    with pytest.raises(RuntimeError, match="Gate G5 failure"):
+        build_rpm_copyleft_source_manifest(
+            recipe=recipe,
+            recipe_rel_path="recipes/postgres/13.yaml",
+            image_ref=f"{recipe.full_image_repo()}:{recipe.tags.immutable}",
+            image_digest="sha256:" + "f" * 64,
+            packages=pkgs,
+            srpm_archive_index=incomplete_index,
+            require_complete_archive=True,
+        )
+
+    # Complete archive passes Gate G5 and reports dual-licensed perl-Carp separately
+    complete_index = copy.deepcopy(incomplete_index)
+    complete_index["srpms"].append(
+        {
+            "filename": "bash-5.1.8-9.el9.src.rpm",
+            "sha256": "2" * 64,
+            "size_bytes": 5678,
+            "repo_id": "baseos",
+            "layer": "base",
+            "archive_release_tag": recipe.base_srpm_release_tag(),
+            "archive_asset_name": f"{recipe.base_srpm_release_tag()}-copyleft-srpms.tar",
+            "upstream_url": "https://vault.almalinux.org/9.9/BaseOS/Source/Packages/bash-5.1.8-9.el9.src.rpm",
+        }
+    )
+    manifest = build_rpm_copyleft_source_manifest(
+        recipe=recipe,
+        recipe_rel_path="recipes/postgres/13.yaml",
+        image_ref=f"{recipe.full_image_repo()}:{recipe.tags.immutable}",
+        image_digest="sha256:" + "f" * 64,
+        packages=pkgs,
+        srpm_archive_index=complete_index,
+        require_complete_archive=True,
+    )
+    assert manifest["gpl_lgpl_source_package_count"] == 2
+    assert manifest["copyleft_srpms_archived_count"] == 2
+    assert manifest["copyleft_srpms_missing_archive_count"] == 0
+    assert [e["sourcerpm"] for e in manifest["dual_licensed_permissive_elected_packages"]] == [
+        "perl-Carp-1.50-460.el9.src.rpm"
+    ]
+
+
+def test_postgres_watch_apply_and_base_refresh_atomic(repo_root: Path, tmp_path: Path) -> None:
+    pg_dir = tmp_path / "recipes" / "postgres"
+    pg_dir.mkdir(parents=True)
+    target = pg_dir / "13.yaml"
+    target.write_text((repo_root / "recipes/postgres/13.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    current = load_recipe(target)
+    assert isinstance(current, PostgresRecipe)
+
+    new_evr = "0:13.23-12.el9_9"
+    new_srpm_name = "postgresql-13.23-12.el9_9.src.rpm"
+    new_locked = [
+        AlmalinuxLockedRpmRef(
+            name=r.name,
+            evr=new_evr,
+            arch=r.arch,
+            repo_id=r.repo_id,
+            filename=r.filename.replace("11.el9_9", "12.el9_9"),
+            sha256="9" * 64,
+            srpm=new_srpm_name,
+        )
+        for r in current.upstream.locked_rpms
+    ]
+    new_srpm = AlmalinuxSrpmRef(
+        filename=new_srpm_name,
+        repo_id="appstream",
+        url=f"https://vault.almalinux.org/9.9/AppStream/Source/Packages/{new_srpm_name}",
+        sha256="8" * 64,
+    )
+    report = WatchReport(
+        checked_at="2026-12-16T00:00:00Z",
+        postgres=[
+            AlmalinuxWatchResult(
+                recipe_path="recipes/postgres/13.yaml",
+                series="13",
+                el_major=9,
+                el_minor="9.9",
+                module_stream=None,
+                current_evr=current.upstream.package_evr,
+                latest_evr=new_evr,
+                evaluated_evr=new_evr,
+                update_available=True,
+                locked_rpms=new_locked,
+                primary_srpm=new_srpm,
+                recent_alsas=["ALSA-2026:109999"],
+                post_eol_cves=["CVE-2026-6460"],
+                verified_fixed_cves=["CVE-2026-6460"],
+            )
+        ],
+    )
+    updated = apply_watch_report(tmp_path, report)
+    assert updated == [target]
+    after = load_recipe(target)
+    assert isinstance(after, PostgresRecipe)
+    assert after.upstream.package_evr == new_evr
+    assert after.tags.immutable == "13.23-12.el9_9-r1"
+
+    # Base image digest refresh works cleanly with current_snapshot=None for AlmaLinux recipes
+    base_report = BaseWatchReport(
+        checked_at="2026-12-16T00:00:00Z",
+        updates=[
+            BaseImageUpdate(
+                recipe_path="recipes/postgres/13.yaml",
+                repository=after.base_image.repository,
+                tag=after.base_image.tag,
+                current_digest=after.base_image.digest,
+                latest_digest="sha256:" + "7" * 64,
+                current_snapshot=None,
+                proposed_snapshot=None,
+                update_available=True,
+            )
+        ],
+    )
+    updated_base = apply_base_report(tmp_path, base_report)
+    assert updated_base == [target]
+    after_base = load_recipe(target)
+    assert isinstance(after_base, PostgresRecipe)
+    assert after_base.revision == 2
+    assert after_base.tags.immutable == "13.23-12.el9_9-r2"
+    assert after_base.base_image.digest == "sha256:" + "7" * 64

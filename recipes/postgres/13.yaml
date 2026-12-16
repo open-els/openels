@@ -1,0 +1,119 @@
+schema_version: 1
+product_type: postgres
+series: "13"
+org: open-els
+image_repo: postgres-compat
+revision: 1
+architectures:
+  - linux/amd64
+  - linux/arm64
+variants:
+  - standard
+base_image:
+  repository: docker.io/library/almalinux
+  tag: 9-minimal
+  digest: sha256:4af44be4e5e2a369bec919a213a7c372207f5532f33fff29634ea272ec85b46e
+  el_major: 9
+  el_minor: "9.9"
+  glibc_version: "2.34"
+  openssl_series: "3.5"
+  gpg_key_url: https://repo.almalinux.org/almalinux/RPM-GPG-KEY-AlmaLinux-9
+  gpg_key_fingerprint: BF18AC2876178908D6E71267D36CB86CB86B3716
+upstream:
+  provider: AlmaLinux 9 AppStream (Full-Life)
+  maintenance_tier: tier1_enterprise_lts
+  maintenance_note: >-
+    Non-modular RHEL/AlmaLinux 9 Full-Life PostgreSQL 13 RPM stream with
+    enterprise security backports through 2032-05-31 and system OpenSSL 3.5.x
+    (supports hybrid PQC X25519MLKEM768; does not claim CNSA 2.0 compliance).
+  support_until: "2032-05"
+  source_name: postgresql
+  repo_ids:
+    - baseos
+    - appstream
+  module_stream: null
+  package_evr: 0:13.23-11.el9_9
+  upstream_base_version: "13.23"
+  eol_baseline_evr: 0:13.23-1.el9_7
+  errata_feed_url: https://errata.almalinux.org/9/errata.full.json
+  oval_url: https://security.almalinux.org/oval/org.almalinux.alsa-9.xml
+  locked_rpms:
+    - name: postgresql
+      evr: 0:13.23-11.el9_9
+      arch: x86_64
+      repo_id: appstream
+      filename: postgresql-13.23-11.el9_9.x86_64.rpm
+      sha256: 1e078aa5d3b09371a52e42dc8e9f6e6a408b85acdb0884b0392a1076d91ecfda
+      srpm: postgresql-13.23-11.el9_9.src.rpm
+    - name: postgresql-contrib
+      evr: 0:13.23-11.el9_9
+      arch: x86_64
+      repo_id: appstream
+      filename: postgresql-contrib-13.23-11.el9_9.x86_64.rpm
+      sha256: 75d22183b7a2a1c1719d565155c72a0f9e41b1411aa1d14e58ca698d77ecd678
+      srpm: postgresql-13.23-11.el9_9.src.rpm
+    - name: postgresql-private-libs
+      evr: 0:13.23-11.el9_9
+      arch: x86_64
+      repo_id: appstream
+      filename: postgresql-private-libs-13.23-11.el9_9.x86_64.rpm
+      sha256: a3418968254563cd241bde80c051f249c2bd6ebfeacd2e4f99ed0d0ddcd86cd0
+      srpm: postgresql-13.23-11.el9_9.src.rpm
+    - name: postgresql-server
+      evr: 0:13.23-11.el9_9
+      arch: x86_64
+      repo_id: appstream
+      filename: postgresql-server-13.23-11.el9_9.x86_64.rpm
+      sha256: d069db72244410f4ffcfbcf66dde6a8d067d644e5eed60557c09d46b4651a291
+      srpm: postgresql-13.23-11.el9_9.src.rpm
+    - name: postgresql
+      evr: 0:13.23-11.el9_9
+      arch: aarch64
+      repo_id: appstream
+      filename: postgresql-13.23-11.el9_9.aarch64.rpm
+      sha256: a9346a15cb3aa0d4f4ef0451a675b0e7c7cc18a5e5d37a479ab0f188b6289a75
+      srpm: postgresql-13.23-11.el9_9.src.rpm
+    - name: postgresql-contrib
+      evr: 0:13.23-11.el9_9
+      arch: aarch64
+      repo_id: appstream
+      filename: postgresql-contrib-13.23-11.el9_9.aarch64.rpm
+      sha256: 7f069823b580be0d04a602a5b1b9cf21509c14aa5b9c496fb5acb245da8c3617
+      srpm: postgresql-13.23-11.el9_9.src.rpm
+    - name: postgresql-private-libs
+      evr: 0:13.23-11.el9_9
+      arch: aarch64
+      repo_id: appstream
+      filename: postgresql-private-libs-13.23-11.el9_9.aarch64.rpm
+      sha256: aca152b5219a076d66d2932521c79311286bcc633884fdb292e72fd4fcc5a46b
+      srpm: postgresql-13.23-11.el9_9.src.rpm
+    - name: postgresql-server
+      evr: 0:13.23-11.el9_9
+      arch: aarch64
+      repo_id: appstream
+      filename: postgresql-server-13.23-11.el9_9.aarch64.rpm
+      sha256: d1e46339b0914f383d0f7dd746193d859d9fa2af328c7ea53d87020231c7b2c6
+      srpm: postgresql-13.23-11.el9_9.src.rpm
+  primary_srpm:
+    filename: postgresql-13.23-11.el9_9.src.rpm
+    repo_id: appstream
+    url: https://vault.almalinux.org/9.9/AppStream/Source/Packages/postgresql-13.23-11.el9_9.src.rpm
+    sha256: 631b9c9f863535fe734e5a6bffb35607812c607f06b846390310d5000e5932ad
+  recent_alsas:
+    - ALSA-2026:106276
+    - ALSA-2026:69607
+    - ALSA-2026:52395
+    - ALSA-2026:27741
+    - ALSA-2026:3730
+  post_eol_cve_count: 53
+licensing:
+  primary_license: PostgreSQL
+  entrypoint_upstream: https://github.com/docker-library/postgres
+  entrypoint_commit: 5f4fd2610c1a678ef1bc7ec2962e39f32d895387
+  entrypoint_license: MIT
+  written_offer_years: 3
+tags:
+  immutable: 13.23-11.el9_9-r1
+  floating:
+    - "13"
+    - "13.23"
