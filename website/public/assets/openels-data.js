@@ -8,10 +8,10 @@ window.OPENELS_DATA = {
   "securityUrl": "https://github.com/open-els/openels/blob/main/SECURITY.md",
   "legalUrl": "https://github.com/open-els/openels/blob/main/docs/LEGAL_AND_COMPLIANCE.md",
   "roadmapUrl": "https://github.com/open-els/openels/blob/main/docs/PHASE2_4_MULTI_ELS_PLAN.md",
-  "snapshotDate": "20261214T120000Z",
-  "snapshotDateIso": "2026-12-14",
-  "totalSeries": 4,
-  "totalImmutableTags": 10,
+  "snapshotDate": "20261215T120000Z",
+  "snapshotDateIso": "2026-12-15",
+  "totalSeries": 7,
+  "totalImmutableTags": 15,
   "oidcIssuer": "https://token.actions.githubusercontent.com",
   "oidcIdentityRegex": "^https://github\\.com/open-els/openels/\\.github/workflows/release\\.yml@refs/heads/main$",
   "nonAffiliation": "OpenELS is an independent community project and is not affiliated with, sponsored by, or endorsed by Oracle, Canonical, Debian, Red Hat, AlmaLinux, Percona, The PHP Group, or CloudLinux/TuxCare.",
@@ -54,6 +54,60 @@ window.OPENELS_DATA = {
       "upstreamRefLabel": "Canonical Security Pocket (main)",
       "upstreamRefUrl": "https://changelogs.ubuntu.com/changelogs/pool/main/m/mysql-8.0/mysql-8.0_8.0.46-0ubuntu0.24.04.6/changelog",
       "officialReplaceFrom": "mysql:8.0.46"
+    },
+    {
+      "id": "php-8.2",
+      "productType": "runtime-php",
+      "name": "OpenELS for PHP 8.2",
+      "shortName": "PHP 8.2",
+      "series": "8.2",
+      "repository": "ghcr.io/open-els/els-for-php",
+      "architectures": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "variants": [
+        {
+          "id": "fpm",
+          "label": "fpm",
+          "immutableTag": "8.2.36-sec20261117-fpm-r1",
+          "floatingTag": "8.2-fpm",
+          "dockerfile": "images/runtime-php/8.2/fpm/Dockerfile"
+        },
+        {
+          "id": "cli",
+          "label": "cli",
+          "immutableTag": "8.2.36-sec20261117-cli-r1",
+          "floatingTag": "8.2-cli",
+          "dockerfile": "images/runtime-php/8.2/cli/Dockerfile"
+        },
+        {
+          "id": "apache",
+          "label": "apache",
+          "immutableTag": "8.2.36-sec20261117-apache-r1",
+          "floatingTag": "8.2-apache",
+          "dockerfile": "images/runtime-php/8.2/apache/Dockerfile"
+        }
+      ],
+      "baseImage": "docker.io/library/debian:bookworm-slim",
+      "aptSnapshot": "20261215T120000Z",
+      "upstreamProvider": "php/php-src (pre-EOL staging; transitions to remicollet/php-src-security post-2026-12-31)",
+      "upstreamVersion": "8.2.36 + sec20261117",
+      "baseVersion": "8.2.36",
+      "commit": "bbc92cfe9a4f00a72bff5766b17842b0425b0050",
+      "branch": "PHP-8.2",
+      "backportedGhsaCount": 0,
+      "backportedCveCount": 0,
+      "extraPatchCount": 0,
+      "supportHorizon": "Community backport branch (native OpenSSL 3.0)",
+      "cveMetricLabel": "0 GHSAs / 0 CVEs",
+      "license": "PHP-3.01",
+      "writtenOfferYears": 3,
+      "openssl3Native": true,
+      "detailApi": "/api/v1/runtime/8.2.json",
+      "upstreamRefLabel": "commit bbc92cfe9a4f",
+      "upstreamRefUrl": "https://github.com/php/php-src/commit/bbc92cfe9a4f00a72bff5766b17842b0425b0050",
+      "officialReplaceFrom": "php:8.2-fpm"
     },
     {
       "id": "php-8.1",
@@ -216,6 +270,79 @@ window.OPENELS_DATA = {
       "upstreamRefLabel": "commit c9410b00d4a8",
       "upstreamRefUrl": "https://github.com/remicollet/php-src-security/commit/c9410b00d4a8b210da9bffe2676aef7e34349057",
       "officialReplaceFrom": "php:7.4-fpm"
+    },
+    {
+      "id": "nginx-1.24",
+      "productType": "nginx",
+      "name": "Nginx 1.24 Compat",
+      "shortName": "Nginx 1.24",
+      "series": "1.24",
+      "repository": "ghcr.io/open-els/nginx-compat",
+      "architectures": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "label": "standard",
+          "immutableTag": "1.24.0-2ubuntu7.23-r1",
+          "floatingTag": "1.24",
+          "altFloatingTag": "1.24-ubuntu24.04",
+          "dockerfile": "images/nginx/1.24/Dockerfile"
+        }
+      ],
+      "baseImage": "docker.io/library/ubuntu:24.04",
+      "aptSnapshot": "20261215T120000Z",
+      "upstreamProvider": "Canonical Ubuntu 24.04 LTS (noble/main)",
+      "upstreamVersion": "1.24.0-2ubuntu7.23",
+      "baseVersion": "1.24.0",
+      "supportUntil": "2029-06",
+      "supportHorizon": "Through 2029-06 (Ubuntu 24.04 Standard Support)",
+      "postEolCveCount": 38,
+      "cveMetricLabel": "38 Security CVEs",
+      "license": "BSD-2-Clause",
+      "writtenOfferYears": 3,
+      "detailApi": "/api/v1/nginx/1.24.json",
+      "upstreamRefLabel": "Canonical Security Pocket (main)",
+      "upstreamRefUrl": "https://changelogs.ubuntu.com/changelogs/pool/main/n/nginx/nginx_1.24.0-2ubuntu7.23/changelog",
+      "officialReplaceFrom": "nginx:1.24.0"
+    },
+    {
+      "id": "redis-7.0",
+      "productType": "redis",
+      "name": "Redis 7.0 Compat (BSD-3)",
+      "shortName": "Redis 7.0",
+      "series": "7.0",
+      "repository": "ghcr.io/open-els/redis-compat",
+      "architectures": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "label": "standard",
+          "immutableTag": "7.0.15-deb12u10-r1",
+          "floatingTag": "7.0",
+          "altFloatingTag": "7.0-bookworm",
+          "dockerfile": "images/redis/7.0/Dockerfile"
+        }
+      ],
+      "baseImage": "docker.io/library/debian:bookworm-slim",
+      "aptSnapshot": "20261215T120000Z",
+      "upstreamProvider": "Debian 12 LTS (bookworm-security)",
+      "upstreamVersion": "5:7.0.15-1~deb12u10",
+      "baseVersion": "7.0.15",
+      "supportUntil": "2028-06",
+      "supportHorizon": "Through 2028-06 (Debian LTS best_effort)",
+      "cveMetricLabel": "7 Debian DLAs",
+      "license": "BSD-3-Clause",
+      "writtenOfferYears": 3,
+      "detailApi": "/api/v1/redis/7.0.json",
+      "upstreamRefLabel": "Debian Security Tracker (bookworm-security)",
+      "upstreamRefUrl": "https://security-tracker.debian.org/tracker/source-package/redis",
+      "officialReplaceFrom": "redis:7.0.15"
     }
   ],
   "apiEndpoints": [
@@ -242,6 +369,34 @@ window.OPENELS_DATA = {
             ],
             "upstream_provider": "Canonical Ubuntu 24.04 LTS (noble/main)",
             "detail_api": "/api/v1/mysql/8.0.json"
+          },
+          {
+            "product_type": "nginx",
+            "series": "1.24",
+            "repository": "ghcr.io/open-els/nginx-compat",
+            "immutable_tags": [
+              "1.24.0-2ubuntu7.23-r1"
+            ],
+            "floating_tags": [
+              "1.24",
+              "1.24-ubuntu24.04"
+            ],
+            "upstream_provider": "Canonical Ubuntu 24.04 LTS (noble/main)",
+            "detail_api": "/api/v1/nginx/1.24.json"
+          },
+          {
+            "product_type": "redis",
+            "series": "7.0",
+            "repository": "ghcr.io/open-els/redis-compat",
+            "immutable_tags": [
+              "7.0.15-deb12u10-r1"
+            ],
+            "floating_tags": [
+              "7.0",
+              "7.0-bookworm"
+            ],
+            "upstream_provider": "Debian 12 LTS (bookworm-security)",
+            "detail_api": "/api/v1/redis/7.0.json"
           },
           {
             "product_type": "runtime-php",
@@ -293,6 +448,23 @@ window.OPENELS_DATA = {
             ],
             "upstream_provider": "remicollet/php-src-security",
             "detail_api": "/api/v1/runtime/8.1.json"
+          },
+          {
+            "product_type": "runtime-php",
+            "series": "8.2",
+            "repository": "ghcr.io/open-els/els-for-php",
+            "immutable_tags": [
+              "8.2.36-sec20261117-cli-r1",
+              "8.2.36-sec20261117-fpm-r1",
+              "8.2.36-sec20261117-apache-r1"
+            ],
+            "floating_tags": [
+              "8.2-cli",
+              "8.2-fpm",
+              "8.2-apache"
+            ],
+            "upstream_provider": "php/php-src (pre-EOL staging; transitions to remicollet/php-src-security post-2026-12-31)",
+            "detail_api": "/api/v1/runtime/8.2.json"
           }
         ]
       }
@@ -501,6 +673,121 @@ window.OPENELS_DATA = {
           "written_offer_years": 3
         },
         "disclaimer": "Independent community build named 'OpenELS for PHP' per PHP License 3.01 Clause 4 ('Foo for PHP'); not affiliated with or endorsed by The PHP Group."
+      }
+    },
+    {
+      "path": "/api/v1/nginx/1.24.json",
+      "desc": "Ubuntu 24.04 LTS noble/main Nginx 1.24 snapshot lockfile, CVE count, and non-PQC OpenSSL 3.0 boundary",
+      "descZh": "Nginx 1.24 Ubuntu 24.04 LTS 快照锁、安全 CVE 追踪与 OpenSSL 3.0 非 PQC 边界声明",
+      "sample": {
+        "schema_version": 1,
+        "product_type": "nginx",
+        "series": "1.24",
+        "recipe": "recipes/nginx/1.24.yaml",
+        "repository": "ghcr.io/open-els/nginx-compat",
+        "architectures": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "tags": {
+          "immutable": "1.24.0-2ubuntu7.23-r1",
+          "floating": [
+            "1.24",
+            "1.24-ubuntu24.04"
+          ]
+        },
+        "base_image": {
+          "repository": "docker.io/library/ubuntu",
+          "tag": "24.04",
+          "digest": "sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
+          "apt_snapshot": "20261215T120000Z"
+        },
+        "upstream": {
+          "provider": "Canonical Ubuntu 24.04 LTS (noble/main)",
+          "maintenance_note": "Canonical security maintenance (Standard Support through 2029-06) on OpenSSL 3.0.x; not F5/NGINX official support. Terminate public PQC-sensitive TLS behind an OpenSSL 3.5+ edge.",
+          "support_until": "2029-06",
+          "source_name": "nginx",
+          "series": "noble",
+          "pocket": "Security",
+          "component": "main",
+          "package_version": "1.24.0-2ubuntu7.23",
+          "upstream_base_version": "1.24.0",
+          "eol_baseline_version": "1.24.0-2ubuntu7",
+          "date_published": "2026-12-14T14:15:35.114008+00:00",
+          "changelog_url": "https://changelogs.ubuntu.com/changelogs/pool/main/n/nginx/nginx_1.24.0-2ubuntu7.23/changelog",
+          "security_patches": [],
+          "post_eol_cve_count": 38
+        },
+        "known_limitations": [
+          "Built against Ubuntu 24.04 LTS OpenSSL 3.0.x (classical TLS 1.3 only; does not include NIST ML-KEM/ML-DSA post-quantum algorithms). For public edge TLS termination requiring hybrid post-quantum key exchange (X25519MLKEM768), terminate behind a PQC-capable OpenSSL 3.5+ proxy."
+        ],
+        "licensing": {
+          "primary_license": "BSD-2-Clause",
+          "entrypoint_upstream": "https://github.com/nginxinc/docker-nginx",
+          "entrypoint_commit": "0f97ccfcfb9b2c1947583e741d33ee2535953ffa",
+          "written_offer_years": 3
+        },
+        "disclaimer": "Independent community build; not affiliated with or endorsed by F5, Inc., NGINX, or Canonical."
+      }
+    },
+    {
+      "path": "/api/v1/redis/7.0.json",
+      "desc": "Debian 12 LTS bookworm-security pre-RSALv2 BSD-3-Clause Redis 7.0 lockfile and DLA metadata",
+      "descZh": "Redis 7.0 (BSD-3-Clause) Debian 12 LTS 快照锁、best_effort 支持层级与 DLA 元数据",
+      "sample": {
+        "schema_version": 1,
+        "product_type": "redis",
+        "series": "7.0",
+        "recipe": "recipes/redis/7.0.yaml",
+        "repository": "ghcr.io/open-els/redis-compat",
+        "architectures": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "tags": {
+          "immutable": "7.0.15-deb12u10-r1",
+          "floating": [
+            "7.0",
+            "7.0-bookworm"
+          ]
+        },
+        "base_image": {
+          "repository": "docker.io/library/debian",
+          "tag": "bookworm-slim",
+          "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+          "apt_snapshot": "20261215T120000Z"
+        },
+        "upstream": {
+          "provider": "Debian 12 LTS (bookworm-security)",
+          "maintenance_note": "Debian 12 LTS community best-effort security maintenance through 2028-06 for pre-RSALv2 BSD-3-Clause Redis 7.0; not Redis Ltd. official support.",
+          "lts_support_tier": "best_effort",
+          "support_until": "2028-06",
+          "source_name": "redis",
+          "suite": "bookworm-security",
+          "component": "main",
+          "package_version": "5:7.0.15-1~deb12u10",
+          "upstream_base_version": "7.0.15",
+          "security_tracker_url": "https://security-tracker.debian.org/tracker/source-package/redis",
+          "recent_dlas": [
+            "DLA-4025-1",
+            "DLA-4162-1",
+            "DLA-4240-1",
+            "DLA-4325-1",
+            "DLA-4682-1",
+            "DLA-4722-1",
+            "DLA-4794-1"
+          ]
+        },
+        "known_limitations": [
+          "Debian 12 LTS (bookworm-security) provides community best_effort maintenance through 2028-06, monitored against debian-security-support; not equivalent to commercial vendor SLA. For a longer enterprise LTS horizon, consider AlmaLinux 9 Full-Life (2032-05) or Valkey."
+        ],
+        "licensing": {
+          "primary_license": "BSD-3-Clause",
+          "entrypoint_upstream": "https://github.com/docker-library/redis",
+          "entrypoint_commit": "6a0352007d6aee0155b1c026203a873268707611",
+          "written_offer_years": 3
+        },
+        "disclaimer": "Independent community build of BSD-3-Clause Redis 7.0; not affiliated with or endorsed by Redis Ltd. or the Debian Project."
       }
     }
   ]

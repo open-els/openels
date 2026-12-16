@@ -23,7 +23,7 @@ def _selected_series() -> list[str]:
     raw = os.environ.get("OPENELS_PHP_SERIES", "").strip()
     if raw:
         return [s.strip() for s in raw.split(",") if s.strip()]
-    return ["7.4", "8.0", "8.1"]
+    return ["7.4", "8.0", "8.1", "8.2"]
 
 
 def _selected_variants() -> list[str]:

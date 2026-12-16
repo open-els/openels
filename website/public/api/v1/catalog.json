@@ -19,6 +19,34 @@
       "detail_api": "/api/v1/mysql/8.0.json"
     },
     {
+      "product_type": "nginx",
+      "series": "1.24",
+      "repository": "ghcr.io/open-els/nginx-compat",
+      "immutable_tags": [
+        "1.24.0-2ubuntu7.23-r1"
+      ],
+      "floating_tags": [
+        "1.24",
+        "1.24-ubuntu24.04"
+      ],
+      "upstream_provider": "Canonical Ubuntu 24.04 LTS (noble/main)",
+      "detail_api": "/api/v1/nginx/1.24.json"
+    },
+    {
+      "product_type": "redis",
+      "series": "7.0",
+      "repository": "ghcr.io/open-els/redis-compat",
+      "immutable_tags": [
+        "7.0.15-deb12u10-r1"
+      ],
+      "floating_tags": [
+        "7.0",
+        "7.0-bookworm"
+      ],
+      "upstream_provider": "Debian 12 LTS (bookworm-security)",
+      "detail_api": "/api/v1/redis/7.0.json"
+    },
+    {
       "product_type": "runtime-php",
       "series": "7.4",
       "repository": "ghcr.io/open-els/els-for-php",
@@ -68,6 +96,23 @@
       ],
       "upstream_provider": "remicollet/php-src-security",
       "detail_api": "/api/v1/runtime/8.1.json"
+    },
+    {
+      "product_type": "runtime-php",
+      "series": "8.2",
+      "repository": "ghcr.io/open-els/els-for-php",
+      "immutable_tags": [
+        "8.2.36-sec20261117-cli-r1",
+        "8.2.36-sec20261117-fpm-r1",
+        "8.2.36-sec20261117-apache-r1"
+      ],
+      "floating_tags": [
+        "8.2-cli",
+        "8.2-fpm",
+        "8.2-apache"
+      ],
+      "upstream_provider": "php/php-src (pre-EOL staging; transitions to remicollet/php-src-security post-2026-12-31)",
+      "detail_api": "/api/v1/runtime/8.2.json"
     }
   ]
 }

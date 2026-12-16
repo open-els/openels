@@ -11,10 +11,13 @@ on:
         options:
           - all
           - mysql-8.0
+          - nginx-1.24
+          - redis-7.0
           - runtime-all
           - runtime-7.4
           - runtime-8.0
           - runtime-8.1
+          - runtime-8.2
       skip_existing_immutable:
         description: "Skip variants whose immutable tag already exists on GHCR (safe backfill without overwriting)"
         required: false
@@ -91,7 +94,7 @@ jobs:
           uv run --project tools python - <<'PY'
           import json, os, subprocess
           from pathlib import Path
-          from openels.models import MysqlRecipe, RuntimePhpRecipe, load_all_recipes
+          from openels.models import MysqlRecipe, NginxRecipe, RedisRecipe, RuntimePhpRecipe, load_all_recipes
 
           stack = os.environ["INPUT_STACK"]
           skip_existing = os.environ.get("SKIP_EXISTING", "true").lower() == "true"
@@ -155,6 +158,76 @@ jobs:
                       "variants_csv": "standard",
                       "release_tag": f"mysql-{imm}",
                       "release_title": f"OpenELS MySQL {recipe.series} Compat {imm}",
+                      "immutable_map_json": json.dumps({"standard": imm}),
+                      "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
+                  })
+
+              elif isinstance(recipe, NginxRecipe):
+                  series_id = f"nginx-{recipe.series}"
+                  if stack not in ("all", series_id):
+                      continue
+                  repo = recipe.full_image_repo()
+                  imm = recipe.tags.immutable
+                  if tag_exists_fail_closed(repo, imm):
+                      if skip_existing:
+                          print(f"SKIP existing immutable tag: {repo}:{imm}")
+                          continue
+                      raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
+                  for arch, platform, runner in arch_runners:
+                      build_include.append({
+                          "series_id": series_id,
+                          "target": f"{series_id}-standard",
+                          "repo": repo,
+                          "arch": arch,
+                          "platform": platform,
+                          "runner": runner,
+                          "context": "images",
+                          "dockerfile": f"images/nginx/{recipe.series}/Dockerfile",
+                      })
+                  series_include.append({
+                      "series_id": series_id,
+                      "product_type": "nginx",
+                      "series": recipe.series,
+                      "recipe_path": rel_recipe,
+                      "repo": repo,
+                      "variants_csv": "standard",
+                      "release_tag": f"nginx-{imm}",
+                      "release_title": f"OpenELS Nginx {recipe.series} Compat {imm}",
+                      "immutable_map_json": json.dumps({"standard": imm}),
+                      "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
+                  })
+
+              elif isinstance(recipe, RedisRecipe):
+                  series_id = f"redis-{recipe.series}"
+                  if stack not in ("all", series_id):
+                      continue
+                  repo = recipe.full_image_repo()
+                  imm = recipe.tags.immutable
+                  if tag_exists_fail_closed(repo, imm):
+                      if skip_existing:
+                          print(f"SKIP existing immutable tag: {repo}:{imm}")
+                          continue
+                      raise SystemExit(f"ERROR: Immutable tag {repo}:{imm} already exists! Bump revision.")
+                  for arch, platform, runner in arch_runners:
+                      build_include.append({
+                          "series_id": series_id,
+                          "target": f"{series_id}-standard",
+                          "repo": repo,
+                          "arch": arch,
+                          "platform": platform,
+                          "runner": runner,
+                          "context": "images",
+                          "dockerfile": f"images/redis/{recipe.series}/Dockerfile",
+                      })
+                  series_include.append({
+                      "series_id": series_id,
+                      "product_type": "redis",
+                      "series": recipe.series,
+                      "recipe_path": rel_recipe,
+                      "repo": repo,
+                      "variants_csv": "standard",
+                      "release_tag": f"redis-{imm}",
+                      "release_title": f"OpenELS Redis {recipe.series} Compat (BSD-3) {imm}",
                       "immutable_map_json": json.dumps({"standard": imm}),
                       "floating_map_json": json.dumps({"standard": recipe.tags.floating}),
                   })
@@ -298,20 +371,20 @@ jobs:
           path: digests/${{ matrix.target }}_${{ matrix.arch }}.digest
           retention-days: 1
 
-  assemble-and-verify-candidate:
-    name: Assemble & Verify amd64 + Dual-Arch Compliance (${{ matrix.series_id }})
+  # Privilege-isolated multi-arch OCI index assembly job:
+  # - Holds packages:write ONLY to publish candidate-<run_id>-* indexes
+  # - Executes NO repository code (no checkout, no uv sync, no pytest)
+  assemble-candidate:
+    name: Assemble Multi-Arch Candidate Index (${{ matrix.series_id }})
     needs: [plan, build-per-arch]
     if: needs.plan.outputs.has_work == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.series_matrix) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
     permissions:
-      contents: read
       packages: write
-    env:
-      OPENELS_REQUIRE_SUPPLYCHAIN: "1"
     steps:
       - name: Enforce refs/heads/main release boundary
         run: |
@@ -320,23 +393,12 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
       - name: Download per-arch digests for ${{ matrix.series_id }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: digest-${{ matrix.series_id }}-*
           merge-multiple: true
           path: digests
-
-      - name: Download shared upstream advisory snapshot
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: watch-snapshot
-          path: bundle
 
       - name: Set up Docker Buildx & GHCR Login
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -347,45 +409,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
-
-      - name: Sync toolchain & install SHA256-verified Trivy + Syft (amd64)
-        run: |
-          set -eux
-          uv sync --project tools --frozen
-          mkdir -p "${HOME}/.local/bin" /tmp/openels-scanners
-          curl -fsSL -o /tmp/openels-scanners/trivy.tar.gz \
-            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          echo "${TRIVY_SHA256_AMD64}  /tmp/openels-scanners/trivy.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/openels-scanners/trivy.tar.gz -C "${HOME}/.local/bin" trivy
-
-          curl -fsSL -o /tmp/openels-scanners/syft.tar.gz \
-            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
-          echo "${SYFT_SHA256_AMD64}  /tmp/openels-scanners/syft.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/openels-scanners/syft.tar.gz -C "${HOME}/.local/bin" syft
-
-          rm -rf /tmp/openels-scanners
-          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
-
-      - name: Assemble multi-arch OCI index, run amd64 QA, verify GPG sources & build compliance bundle
+      - name: Assemble multi-arch OCI index per variant (zero repo code)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SERIES_ID: ${{ matrix.series_id }}
-          PRODUCT_TYPE: ${{ matrix.product_type }}
-          SERIES: ${{ matrix.series }}
-          RECIPE_PATH: ${{ matrix.recipe_path }}
           REPO: ${{ matrix.repo }}
           VARIANTS_CSV: ${{ matrix.variants_csv }}
-          IMMUTABLE_MAP_JSON: ${{ matrix.immutable_map_json }}
         run: |
-          set -eux
-          mkdir -p bundle/artifacts
-          CAND="candidate-${GITHUB_RUN_ID}"
-          test -f bundle/watch-snapshot.json
-
-          # Assemble multi-arch index per active variant and write bundle/digests.json
-          uv run --project tools python - <<'PY'
+          set -eu
+          mkdir -p assembled
+          python3 - <<'PY'
           import json, os, re, subprocess, time
           from pathlib import Path
 
@@ -435,9 +467,107 @@ jobs:
               per_arch[v] = {"amd64": d_amd, "arm64": d_arm}
               print(f"Assembled {target} -> {idx} (amd64={d_amd}, arm64={d_arm})")
 
-          Path("bundle/digests.json").write_text(json.dumps(digests, indent=2) + "\n")
-          Path("bundle/per-arch-digests.json").write_text(json.dumps(per_arch, indent=2) + "\n")
+          Path("assembled/digests.json").write_text(json.dumps(digests, indent=2) + "\n")
+          Path("assembled/per-arch-digests.json").write_text(json.dumps(per_arch, indent=2) + "\n")
           PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: assembled-digests-${{ matrix.series_id }}
+          path: assembled/
+          retention-days: 7
+
+  # Read-only amd64 QA & compliance bundle generation job:
+  # - Holds ONLY contents:read + packages:read (cannot write to GHCR or GitHub Releases)
+  verify-amd64-candidate:
+    name: Verify amd64 QA & Build Compliance Bundle (${{ matrix.series_id }})
+    needs: [plan, assemble-candidate]
+    if: needs.plan.outputs.has_work == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.series_matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    env:
+      OPENELS_REQUIRE_SUPPLYCHAIN: "1"
+    steps:
+      - name: Enforce refs/heads/main release boundary
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: release.yml may only be dispatched from refs/heads/main (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download assembled candidate digests (${{ matrix.series_id }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: assembled-digests-${{ matrix.series_id }}
+          path: bundle
+
+      - name: Download shared upstream advisory snapshot
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: watch-snapshot
+          path: bundle
+
+      - name: Log in to GHCR (read-only)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Debian archive keyring for GPG source verification (Redis)
+        if: matrix.product_type == 'redis'
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debian-archive-keyring
+          test -f /usr/share/keyrings/debian-archive-keyring.gpg
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Sync toolchain & install SHA256-verified Trivy + Syft (amd64)
+        run: |
+          set -eux
+          uv sync --project tools --frozen
+          mkdir -p "${HOME}/.local/bin" /tmp/openels-scanners
+          curl -fsSL -o /tmp/openels-scanners/trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256_AMD64}  /tmp/openels-scanners/trivy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openels-scanners/trivy.tar.gz -C "${HOME}/.local/bin" trivy
+
+          curl -fsSL -o /tmp/openels-scanners/syft.tar.gz \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256_AMD64}  /tmp/openels-scanners/syft.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openels-scanners/syft.tar.gz -C "${HOME}/.local/bin" syft
+
+          rm -rf /tmp/openels-scanners
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+      - name: Run amd64 QA, verify GPG sources & build compliance bundle
+        env:
+          SERIES_ID: ${{ matrix.series_id }}
+          PRODUCT_TYPE: ${{ matrix.product_type }}
+          SERIES: ${{ matrix.series }}
+          RECIPE_PATH: ${{ matrix.recipe_path }}
+          REPO: ${{ matrix.repo }}
+          VARIANTS_CSV: ${{ matrix.variants_csv }}
+          IMMUTABLE_MAP_JSON: ${{ matrix.immutable_map_json }}
+        run: |
+          set -eux
+          mkdir -p bundle/artifacts
+          test -f bundle/digests.json
+          test -f bundle/watch-snapshot.json
 
           docker_pull_retry() {
             local img="$1"
@@ -484,6 +614,72 @@ jobs:
               --image-local-tag "${LOCAL_TAG}" \
               --primary-sha256sums "bundle/artifacts/mysql-${SERIES}-gpl-sources/SHA256SUMS" \
               --out "bundle/artifacts/mysql-${SERIES}.gpl-source-manifest.json"
+          elif [ "${PRODUCT_TYPE}" = "nginx" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            LOCAL_TAG="openels-candidate/nginx-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            OPENELS_NGINX124_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_nginx_container.py
+
+            uv run --project tools openels verify-source \
+              --recipe "${RECIPE_PATH}" \
+              --out-dir "bundle/artifacts/nginx-${SERIES}-sources" \
+              --download \
+              --require-gpg
+
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "bundle/artifacts/nginx-${SERIES}.trivy.json" "${LOCAL_TAG}"
+            syft "docker:${LOCAL_TAG}" -o "spdx-json=bundle/artifacts/nginx-${SERIES}.syft.spdx.json"
+            uv run --project tools openels sbom-vex \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --syft-spdx "bundle/artifacts/nginx-${SERIES}.syft.spdx.json" \
+              --watch-report bundle/watch-snapshot.json \
+              --out-spdx "bundle/artifacts/nginx-${SERIES}.spdx.json" \
+              --out-vex "bundle/artifacts/nginx-${SERIES}.openvex.json"
+            uv run --project tools openels gpl-manifest \
+              --repo-root . \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --image-local-tag "${LOCAL_TAG}" \
+              --primary-sha256sums "bundle/artifacts/nginx-${SERIES}-sources/SHA256SUMS" \
+              --out "bundle/artifacts/nginx-${SERIES}.gpl-source-manifest.json"
+          elif [ "${PRODUCT_TYPE}" = "redis" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            LOCAL_TAG="openels-candidate/redis-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            OPENELS_REDIS70_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_redis_container.py
+
+            uv run --project tools openels verify-source \
+              --recipe "${RECIPE_PATH}" \
+              --out-dir "bundle/artifacts/redis-${SERIES}-sources" \
+              --download \
+              --require-gpg
+
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "bundle/artifacts/redis-${SERIES}.trivy.json" "${LOCAL_TAG}"
+            syft "docker:${LOCAL_TAG}" -o "spdx-json=bundle/artifacts/redis-${SERIES}.syft.spdx.json"
+            uv run --project tools openels sbom-vex \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --syft-spdx "bundle/artifacts/redis-${SERIES}.syft.spdx.json" \
+              --watch-report bundle/watch-snapshot.json \
+              --out-spdx "bundle/artifacts/redis-${SERIES}.spdx.json" \
+              --out-vex "bundle/artifacts/redis-${SERIES}.openvex.json"
+            uv run --project tools openels gpl-manifest \
+              --repo-root . \
+              --recipe "${RECIPE_PATH}" \
+              --image-ref "${REPO}:${IMM}" \
+              --image-digest "${DIG}" \
+              --image-local-tag "${LOCAL_TAG}" \
+              --primary-sha256sums "bundle/artifacts/redis-${SERIES}-sources/SHA256SUMS" \
+              --out "bundle/artifacts/redis-${SERIES}.gpl-source-manifest.json"
           else
             KEY="${SERIES/./_}"
             IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
@@ -537,7 +733,7 @@ jobs:
 
   verify-arm64-candidate:
     name: Verify Native arm64 Candidate QA & Trivy (${{ matrix.series_id }})
-    needs: [plan, assemble-and-verify-candidate]
+    needs: [plan, assemble-candidate]
     if: needs.plan.outputs.has_work == 'true'
     strategy:
       fail-fast: false
@@ -565,7 +761,7 @@ jobs:
       - name: Download assembled candidate digests (${{ matrix.series_id }})
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-bundle-${{ matrix.series_id }}
+          name: assembled-digests-${{ matrix.series_id }}
           path: bundle
 
       - name: Log in to GHCR (read-only)
@@ -625,6 +821,24 @@ jobs:
             OPENELS_MYSQL80_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_mysql80_container.py
             trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
               --format json -o "arm64-reports/mysql-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
+          elif [ "${PRODUCT_TYPE}" = "nginx" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            LOCAL_TAG="openels-arm64/nginx-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "arm64"
+            OPENELS_NGINX124_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_nginx_container.py
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "arm64-reports/nginx-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
+          elif [ "${PRODUCT_TYPE}" = "redis" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            LOCAL_TAG="openels-arm64/redis-compat:${SERIES}"
+            docker_pull_retry "${REPO}@${DIG}"
+            docker tag "${REPO}@${DIG}" "${LOCAL_TAG}"
+            test "$(docker inspect -f '{{.Architecture}}' "${LOCAL_TAG}")" = "arm64"
+            OPENELS_REDIS70_IMAGE="${LOCAL_TAG}" uv run --project tools pytest -v -m container tests/test_redis_container.py
+            trivy image --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --format json -o "arm64-reports/redis-${SERIES}.arm64.trivy.json" "${LOCAL_TAG}"
           else
             KEY="${SERIES/./_}"
             IFS=',' read -ra VARIANTS <<< "${VARIANTS_CSV}"
@@ -663,7 +877,7 @@ jobs:
   # - Holds NO contents:write permission
   sign-and-attest:
     name: Approve, Sign & Attest (${{ matrix.series_id }})
-    needs: [plan, assemble-and-verify-candidate, verify-arm64-candidate]
+    needs: [plan, assemble-candidate, verify-amd64-candidate, verify-arm64-candidate]
     if: needs.plan.outputs.has_work == 'true'
     strategy:
       fail-fast: false
@@ -676,11 +890,30 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Enforce refs/heads/main release boundary
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: release.yml may only be dispatched from refs/heads/main (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
+
+      - name: Download authoritative assembled digests (${{ matrix.series_id }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: assembled-digests-${{ matrix.series_id }}
+          path: assembled
+
       - name: Download verified compliance bundle (${{ matrix.series_id }})
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-bundle-${{ matrix.series_id }}
           path: bundle
+
+      - name: Cross-check bundle digests against zero-repo-code assembled digests
+        run: |
+          set -eu
+          cmp -s assembled/digests.json bundle/digests.json
+          cmp -s assembled/per-arch-digests.json bundle/per-arch-digests.json
 
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
@@ -743,7 +976,7 @@ jobs:
               "${REF}"
           done
 
-      - name: Attest SLSA Build Provenance (standard / MySQL)
+      - name: Attest SLSA Build Provenance (standard)
         if: steps.meta.outputs.standard_digest != ''
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
@@ -751,13 +984,13 @@ jobs:
           subject-digest: ${{ steps.meta.outputs.standard_digest }}
           push-to-registry: true
 
-      - name: Attest Merged SPDX SBOM (standard / MySQL)
+      - name: Attest Merged SPDX SBOM (standard)
         if: steps.meta.outputs.standard_digest != ''
         uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2
         with:
           subject-name: ${{ matrix.repo }}
           subject-digest: ${{ steps.meta.outputs.standard_digest }}
-          sbom-path: bundle/artifacts/mysql-${{ matrix.series }}.spdx.json
+          sbom-path: bundle/artifacts/${{ matrix.product_type }}-${{ matrix.series }}.spdx.json
           push-to-registry: true
 
       - name: Attest SLSA Build Provenance (cli)
@@ -816,7 +1049,7 @@ jobs:
   # - Holds NO id-token:write or attestations:write permission
   publish-assets:
     name: Publish Release & Promote Tags (${{ matrix.series_id }})
-    needs: [plan, sign-and-attest]
+    needs: [plan, assemble-candidate, sign-and-attest]
     if: needs.plan.outputs.has_work == 'true'
     strategy:
       fail-fast: false
@@ -827,11 +1060,30 @@ jobs:
       contents: write
       packages: write
     steps:
+      - name: Enforce refs/heads/main release boundary
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: release.yml may only be dispatched from refs/heads/main (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
+
+      - name: Download authoritative assembled digests (${{ matrix.series_id }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: assembled-digests-${{ matrix.series_id }}
+          path: assembled
+
       - name: Download verified compliance bundle (${{ matrix.series_id }})
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-bundle-${{ matrix.series_id }}
           path: bundle
+
+      - name: Cross-check bundle digests against zero-repo-code assembled digests
+        run: |
+          set -eu
+          cmp -s assembled/digests.json bundle/digests.json
+          cmp -s assembled/per-arch-digests.json bundle/per-arch-digests.json
 
       - name: Download arm64 Trivy reports (${{ matrix.series_id }})
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -927,6 +1179,32 @@ jobs:
               "bundle/artifacts/mysql-${SERIES}.arm64.trivy.json"
               bundle/artifacts/mysql-${SERIES}-gpl-sources/*
             )
+          elif [ "${PRODUCT_TYPE}" = "nginx" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            printf -- '- `%s`: `%s@%s`\n\n' "${IMM}" "${REPO}" "${DIG}" >> "${NOTES_FILE}"
+            printf 'Includes GPG-verified Ubuntu `noble/main` source archives (BSD-2-Clause), full-image Multi-Arch GPL/LGPL source manifest, merged SPDX 2.3 SBOM, recipe-pinned OpenVEX v0.2.0, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs). Note: built on Ubuntu OpenSSL 3.0.x (non-PQC); terminate public PQC-sensitive TLS behind an OpenSSL 3.5+ edge.\n' >> "${NOTES_FILE}"
+            FILES+=(
+              "bundle/artifacts/nginx-${SERIES}.spdx.json"
+              "bundle/artifacts/nginx-${SERIES}.openvex.json"
+              "bundle/artifacts/nginx-${SERIES}.gpl-source-manifest.json"
+              "bundle/artifacts/nginx-${SERIES}.trivy.json"
+              "bundle/artifacts/nginx-${SERIES}.arm64.trivy.json"
+              bundle/artifacts/nginx-${SERIES}-sources/*
+            )
+          elif [ "${PRODUCT_TYPE}" = "redis" ]; then
+            DIG="$(jq -r '.standard' bundle/digests.json)"
+            IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r '.standard')"
+            printf -- '- `%s`: `%s@%s`\n\n' "${IMM}" "${REPO}" "${DIG}" >> "${NOTES_FILE}"
+            printf 'Includes GPG-verified Debian 12 LTS (`bookworm-security`, anchored to Debian `InRelease`, community best-effort tier) BSD-3-Clause source archives, full-image Multi-Arch GPL/LGPL source manifest, merged SPDX 2.3 SBOM, recipe-pinned OpenVEX v0.2.0, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs).\n' >> "${NOTES_FILE}"
+            FILES+=(
+              "bundle/artifacts/redis-${SERIES}.spdx.json"
+              "bundle/artifacts/redis-${SERIES}.openvex.json"
+              "bundle/artifacts/redis-${SERIES}.gpl-source-manifest.json"
+              "bundle/artifacts/redis-${SERIES}.trivy.json"
+              "bundle/artifacts/redis-${SERIES}.arm64.trivy.json"
+              bundle/artifacts/redis-${SERIES}-sources/*
+            )
           else
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
@@ -949,10 +1227,24 @@ jobs:
             assert_immutable_tag_absent "${REPO}:${IMM}"
           done
 
-          # Support brand-new Releases and safe non-clobbering variant backfills onto an existing Release
-          if gh release view "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            # Never use --clobber: existing immutable compliance assets must never be overwritten
-            gh release upload "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" "${FILES[@]}"
+          # Support brand-new Releases, resumable draft recovery, and safe non-clobbering variant backfills
+          REL_JSON="$(gh release view "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets 2>/dev/null || true)"
+          if [ -n "${REL_JSON}" ]; then
+            IS_DRAFT="$(printf '%s' "${REL_JSON}" | jq -r '.isDraft')"
+            EXISTING_ASSETS="$(printf '%s' "${REL_JSON}" | jq -r '.assets[].name')"
+            UPLOAD_FILES=()
+            for f in "${FILES[@]}"; do
+              bname="$(basename "$f")"
+              if [ "${IS_DRAFT}" = "true" ] && printf '%s\n' "${EXISTING_ASSETS}" | grep -Fxq "${bname}"; then
+                echo "Skipping already-uploaded draft asset: ${bname}"
+                continue
+              fi
+              UPLOAD_FILES+=("$f")
+            done
+            if [ "${#UPLOAD_FILES[@]}" -gt 0 ]; then
+              # Never use --clobber: existing immutable compliance assets must never be overwritten
+              gh release upload "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" "${UPLOAD_FILES[@]}"
+            fi
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
@@ -960,6 +1252,9 @@ jobs:
               imagetools_create_retry "${REPO}:${IMM}" "${REPO}@${DIG}"
               verify_tag_digest "${REPO}:${IMM}" "${DIG}"
             done
+            if [ "${IS_DRAFT}" = "true" ]; then
+              gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+            fi
           else
             gh release create "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft \
               --title "${REL_TITLE}" \
@@ -986,13 +1281,19 @@ jobs:
 
   cleanup-candidates:
     name: Clean Up Temporary Candidate Tags
-    needs: [plan, assemble-and-verify-candidate, verify-arm64-candidate, sign-and-attest, publish-assets]
+    needs: [plan, assemble-candidate, verify-amd64-candidate, verify-arm64-candidate, sign-and-attest, publish-assets]
     if: always() && needs.plan.outputs.has_work == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       packages: write
     steps:
+      - name: Enforce refs/heads/main release boundary
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: release.yml may only be dispatched from refs/heads/main (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
       - name: Delete candidate-${{ github.run_id }}-* tags from GHCR (fail-closed)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

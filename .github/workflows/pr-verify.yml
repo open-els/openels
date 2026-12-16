@@ -13,10 +13,13 @@ on:
         options:
           - all
           - mysql-8.0
+          - nginx-1.24
+          - redis-7.0
           - runtime-all
           - runtime-7.4
           - runtime-8.0
           - runtime-8.1
+          - runtime-8.2
 
 permissions: {}
 
@@ -60,7 +63,11 @@ jobs:
 
       - name: ShellCheck container entrypoints and scripts
         run: |
-          shellcheck -S info images/mysql/8.0/docker-entrypoint.sh
+          set -eu
+          shellcheck -S info images/common/openels-guard.sh
+          find images/mysql images/nginx images/redis -type f \
+            \( -name 'docker-entrypoint.sh' -o -path '*/entrypoint.d/*.sh' \) -print0 \
+            | xargs -0 shellcheck -S info
           shellcheck -S warning -e SC1090,SC2038 \
             images/runtime-php/common/scripts/docker-php-entrypoint \
             images/runtime-php/common/scripts/docker-php-source \
@@ -86,23 +93,33 @@ jobs:
           uv run --project tools python - <<'PY'
           import json, os, subprocess
           from pathlib import Path
-          from openels.models import MysqlRecipe, RuntimePhpRecipe, load_all_recipes
+          from openels.models import MysqlRecipe, NginxRecipe, RedisRecipe, RuntimePhpRecipe, load_all_recipes
 
           recipes = [r for _, r in load_all_recipes(Path("."))]
           php_series = sorted(r.series for r in recipes if isinstance(r, RuntimePhpRecipe))
           mysql_series = sorted(r.series for r in recipes if isinstance(r, MysqlRecipe))
+          nginx_series = sorted(r.series for r in recipes if isinstance(r, NginxRecipe))
+          redis_series = sorted(r.series for r in recipes if isinstance(r, RedisRecipe))
 
           event = os.environ["EVENT_NAME"]
           selected_mysql: set[str] = set()
           selected_php: set[str] = set()
+          selected_nginx: set[str] = set()
+          selected_redis: set[str] = set()
 
           if event == "workflow_dispatch":
               st = os.environ.get("INPUT_STACK", "all")
               if st == "all":
                   selected_mysql.update(mysql_series)
                   selected_php.update(php_series)
-              elif st == "mysql-8.0":
-                  selected_mysql.add("8.0")
+                  selected_nginx.update(nginx_series)
+                  selected_redis.update(redis_series)
+              elif st.startswith("mysql-"):
+                  selected_mysql.add(st.removeprefix("mysql-"))
+              elif st.startswith("nginx-"):
+                  selected_nginx.add(st.removeprefix("nginx-"))
+              elif st.startswith("redis-"):
+                  selected_redis.add(st.removeprefix("redis-"))
               elif st == "runtime-all":
                   selected_php.update(php_series)
               elif st.startswith("runtime-"):
@@ -116,12 +133,18 @@ jobs:
               changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
               print("Changed files:", changed)
               for f in changed:
-                  if f.startswith(("tools/", ".github/workflows/pr-verify.yml", "tests/conftest.py", "pytest.ini")):
+                  if f.startswith(("tools/", "images/common/", "images/.dockerignore", ".github/workflows/pr-verify.yml", "tests/conftest.py", "pytest.ini")):
                       selected_mysql.update(mysql_series)
                       selected_php.update(php_series)
+                      selected_nginx.update(nginx_series)
+                      selected_redis.update(redis_series)
                       break
                   if f.startswith(("recipes/mysql/", "images/mysql/", "tests/test_mysql80_container.py")):
                       selected_mysql.update(mysql_series)
+                  if f.startswith(("recipes/nginx/", "images/nginx/", "tests/test_nginx_container.py")):
+                      selected_nginx.update(nginx_series)
+                  if f.startswith(("recipes/redis/", "images/redis/", "tests/test_redis_container.py")):
+                      selected_redis.update(redis_series)
                   if f.startswith(("images/runtime-php/templates/", "images/runtime-php/common/", "tests/test_runtime_php_container.py")):
                       selected_php.update(php_series)
                   for s in php_series:
@@ -166,6 +189,32 @@ jobs:
                       "stack_type": "runtime-php",
                       "series": s,
                       "label": f"php-{s}",
+                      "arch": arch,
+                      "runner": runner,
+                      "trivy_arch": trivy_arch,
+                      "trivy_sha256": trivy_sha,
+                      "syft_arch": syft_arch,
+                      "syft_sha256": syft_sha,
+                  })
+          for s in sorted(selected_nginx):
+              for arch, runner, trivy_arch, trivy_sha, syft_arch, syft_sha in arches:
+                  include.append({
+                      "stack_type": "nginx",
+                      "series": s,
+                      "label": f"nginx-{s}",
+                      "arch": arch,
+                      "runner": runner,
+                      "trivy_arch": trivy_arch,
+                      "trivy_sha256": trivy_sha,
+                      "syft_arch": syft_arch,
+                      "syft_sha256": syft_sha,
+                  })
+          for s in sorted(selected_redis):
+              for arch, runner, trivy_arch, trivy_sha, syft_arch, syft_sha in arches:
+                  include.append({
+                      "stack_type": "redis",
+                      "series": s,
+                      "label": f"redis-{s}",
                       "arch": arch,
                       "runner": runner,
                       "trivy_arch": trivy_arch,
@@ -254,6 +303,46 @@ jobs:
           set -eux
           OPENELS_MYSQL80_IMAGE="openels-pr/mysql-compat:${SERIES}" \
             uv run --project tools pytest -v -m container tests/test_mysql80_container.py
+
+      - name: Build Nginx ${{ matrix.series }} Compat image (native ${{ matrix.arch }})
+        if: matrix.stack_type == 'nginx'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images
+          file: images/nginx/${{ matrix.series }}/Dockerfile
+          load: true
+          tags: openels-pr/nginx-compat:${{ matrix.series }}
+          cache-from: type=gha,scope=nginx-${{ matrix.series }}-${{ matrix.arch }}
+          cache-to: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=gha,mode=max,scope=nginx-{0}-{1}', matrix.series, matrix.arch) || '' }}
+
+      - name: Run Nginx ${{ matrix.series }} G1-G5 QA suite
+        if: matrix.stack_type == 'nginx'
+        env:
+          SERIES: ${{ matrix.series }}
+        run: |
+          set -eux
+          OPENELS_NGINX124_IMAGE="openels-pr/nginx-compat:${SERIES}" \
+            uv run --project tools pytest -v -m container tests/test_nginx_container.py
+
+      - name: Build Redis ${{ matrix.series }} Compat image (native ${{ matrix.arch }})
+        if: matrix.stack_type == 'redis'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images
+          file: images/redis/${{ matrix.series }}/Dockerfile
+          load: true
+          tags: openels-pr/redis-compat:${{ matrix.series }}
+          cache-from: type=gha,scope=redis-${{ matrix.series }}-${{ matrix.arch }}
+          cache-to: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=gha,mode=max,scope=redis-{0}-{1}', matrix.series, matrix.arch) || '' }}
+
+      - name: Run Redis ${{ matrix.series }} G1-G5 QA suite
+        if: matrix.stack_type == 'redis'
+        env:
+          SERIES: ${{ matrix.series }}
+        run: |
+          set -eux
+          OPENELS_REDIS70_IMAGE="openels-pr/redis-compat:${SERIES}" \
+            uv run --project tools pytest -v -m container tests/test_redis_container.py
 
       - name: Build OpenELS for PHP ${{ matrix.series }} CLI image (native ${{ matrix.arch }})
         if: matrix.stack_type == 'runtime-php'
