@@ -129,12 +129,16 @@ def test_rendered_php_dockerfiles_enforce_clause4_and_hardened_patching(repo_roo
         if "patch -p1" in content:
             assert "patch -p1 --batch --forward --fuzz=0" in content
             assert "COPY --chmod=0644 common/patches/ " not in content
-        # PEAR installer must be pinned by commit SHA + SHA-256 (never unpinned pear.php.net fetch)
+        # PEAR installer must be pinned by commit SHA + unconditional SHA-256 check OUTSIDE `if [ ! -f ... ]` (P1-1)
         assert re.search(
             r"https://raw\.githubusercontent\.com/pear/pearweb_phars/[0-9a-f]{40}/install-pear-nozlib\.phar",
             content,
         )
-        assert "  pear/install-pear-nozlib.phar\" | sha256sum -c -" in content
+        assert re.search(
+            r"fi;\s*\\\n\s*echo \"[0-9a-f]{64}  pear/install-pear-nozlib\.phar\" \| sha256sum -c -;",
+            content,
+        )
+        assert '"pear_phar_sha256":"a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039"' in content
         # Apache docroot must be 0755 (never world-writable 1777)
         if df.parent.name == "apache":
             assert "chmod 0755 /var/www/html" in content
@@ -1286,6 +1290,11 @@ def test_bilingual_website_integrity_and_ssot_doc_consistency(repo_root: Path) -
     site_data = json.loads(payload_str)
     catalog = json.loads((pub / "api" / "v1" / "catalog.json").read_text(encoding="utf-8"))
     assert site_data["totalSeries"] == len(catalog["stacks"]) == 8
+    # All 9 static API endpoints (catalog + 8 stacks, including PHP 8.0 and 8.2) exposed in apiEndpoints (P2-8)
+    ep_paths = {ep["path"] for ep in site_data["apiEndpoints"]}
+    assert "/api/v1/runtime/8.0.json" in ep_paths
+    assert "/api/v1/runtime/8.2.json" in ep_paths
+    assert len(ep_paths) == 9
     assert {s["repository"] for s in site_data["stacks"]} == {
         s["repository"] for s in catalog["stacks"]
     }
@@ -1814,12 +1823,39 @@ def test_stage2b1_pi_review_hardening_gpg_decompress_dockerfile_and_srpm_archive
     with pytest.raises(ValueError, match="DOCTYPE or ENTITY"):
         parse_almalinux_oval_xml(late_doctype, {"postgresql-server"})
 
-    # 3. Rendered Postgres 13 Dockerfile enforces bash pipefail, rpm --test preflight, and full legal notices
+    # 3. Rendered Postgres 13 Dockerfile enforces bash pipefail, rpm --test preflight, 0750 home dir, GPG sig presence, and full legal notices
     pg_df = (repo_root / "images" / "postgres" / "13" / "Dockerfile").read_text(encoding="utf-8")
     assert 'SHELL ["/bin/bash", "-o", "pipefail", "-c"]' in pg_df
+    assert "chmod 0750 /var/lib/postgresql" in pg_df
+    assert "chmod 1777 /var/lib/postgresql" not in pg_df
+    assert "SIGPGP:pgpsig" in pg_df
     assert "rpm -Uvh --test /tmp/openels-rpms/*.rpm" in pg_df
     assert "COPY --chmod=0644 common/LICENSE-APACHE-2.0 /usr/share/doc/openels/LICENSE-APACHE-2.0" in pg_df
     assert "COPY --chmod=0644 postgres/13/DOCKER-POSTGRES-AUTHORS /usr/share/doc/openels/DOCKER-POSTGRES-AUTHORS" in pg_df
+
+    # 3b. Truncated gzip stream rejected, non-numeric Debian epoch rejected, and non-pubkey RPM missing SOURCERPM fails closed in Gate G5
+    with pytest.raises(ValueError, match="Truncated or incomplete gzip stream"):
+        decompress_bounded(big_gz[:-8], "primary.xml.gz", max_bytes=4096)
+    with pytest.raises(ValueError, match="Invalid non-numeric Debian epoch"):
+        compare_deb_versions("abc:1.0-1", "1.0-1")
+    orphan_pkgs = parse_rpm_inspection_tsv(
+        "gpg-pubkey\t0:d36cb86c-61e69359\t(none)\t(none)\tpubkey\n"
+        "custom-gpl-bin\t0:1.0-1.el9\tx86_64\t(none)\tGPLv3+\n"
+    )
+    assert len(orphan_pkgs) == 1 and orphan_pkgs[0].sourcerpm.startswith("<MISSING-SOURCERPM:")
+    with pytest.raises(RuntimeError, match="no SOURCERPM recorded in rpmdb"):
+        build_rpm_copyleft_source_manifest(
+            recipe=load_recipe(repo_root / "recipes/postgres/13.yaml"),
+            recipe_rel_path="recipes/postgres/13.yaml",
+            image_ref="ghcr.io/open-els/postgres-compat:13.23-11.el9_9-r1",
+            image_digest="sha256:" + "d" * 64,
+            packages=orphan_pkgs,
+            srpm_archive_index={
+                "base_image_digest": load_recipe(repo_root / "recipes/postgres/13.yaml").base_image.digest,
+                "srpms": [],
+            },
+            require_complete_archive=True,
+        )
 
     # 4. Offline archive_almalinux_copyleft_srpms test: path traversal rejection, deterministic tar,
     #    reused base index GPG cross-check, and tampered base index rejection

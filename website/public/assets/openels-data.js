@@ -581,72 +581,6 @@ window.OPENELS_DATA = {
       }
     },
     {
-      "path": "/api/v1/runtime/8.1.json",
-      "desc": "Pinned commit SHA, variant tags, native OpenSSL 3 flag, and PHP License 3.01 compliance metadata",
-      "descZh": "OpenELS for PHP 8.1 锁定 Commit SHA、原生 OpenSSL 3 标记与三变体清单",
-      "sample": {
-        "schema_version": 1,
-        "product_type": "runtime-php",
-        "series": "8.1",
-        "recipe": "recipes/runtime-php/8.1.yaml",
-        "repository": "ghcr.io/open-els/els-for-php",
-        "architectures": [
-          "linux/amd64",
-          "linux/arm64"
-        ],
-        "variants": [
-          {
-            "variant": "cli",
-            "immutable_tag": "8.1.34-sec20261204-cli-r3",
-            "floating_tag": "8.1-cli",
-            "dockerfile": "images/runtime-php/8.1/cli/Dockerfile"
-          },
-          {
-            "variant": "fpm",
-            "immutable_tag": "8.1.34-sec20261204-fpm-r3",
-            "floating_tag": "8.1-fpm",
-            "dockerfile": "images/runtime-php/8.1/fpm/Dockerfile"
-          },
-          {
-            "variant": "apache",
-            "immutable_tag": "8.1.34-sec20261204-apache-r3",
-            "floating_tag": "8.1-apache",
-            "dockerfile": "images/runtime-php/8.1/apache/Dockerfile"
-          }
-        ],
-        "base_image": {
-          "repository": "docker.io/library/debian",
-          "tag": "bookworm-slim",
-          "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
-          "apt_snapshot": "20261216T110000Z"
-        },
-        "upstream": {
-          "provider": "remicollet/php-src-security",
-          "maintenance_note": "Independent community build from Remi Collet security backports; not affiliated with or endorsed by The PHP Group.",
-          "repository": "https://github.com/remicollet/php-src-security",
-          "branch": "PHP-8.1-security-backports",
-          "commit": "8acdc6cbe21d989693173fd31f214a46e8d053c5",
-          "commit_date": "2026-12-04T14:43:32Z",
-          "upstream_base_version": "8.1.34",
-          "patch_level": "sec20261204",
-          "backported_ghsa_count": 67,
-          "backported_cve_count": 67,
-          "openssl3_native": true,
-          "extra_patches": []
-        },
-        "known_limitations": [],
-        "licensing": {
-          "primary_license": "PHP-3.01",
-          "helper_scripts_upstream": "https://github.com/docker-library/php",
-          "helper_scripts_commit": "6c58a766fb7ecb61a99803a05f2a41998cef2c29",
-          "helper_scripts_license": "MIT",
-          "php_group_written_permission_ref": null,
-          "written_offer_years": 3
-        },
-        "disclaimer": "Independent community build named 'OpenELS for PHP' per PHP License 3.01 Clause 4 ('Foo for PHP'); not affiliated with or endorsed by The PHP Group."
-      }
-    },
-    {
       "path": "/api/v1/runtime/7.4.json",
       "desc": "PHP 7.4 backport commit, SHA256-pinned Debian Salsa OpenSSL 3 patches, and disclosed limitations",
       "descZh": "OpenELS for PHP 7.4 锁定 Commit、2 个 Debian Salsa 补丁哈希与边界说明",
@@ -717,6 +651,220 @@ window.OPENELS_DATA = {
           "Bug-79589 compatibility patch sets SSL_OP_IGNORE_UNEXPECTED_EOF on OpenSSL 3 streams (matching upstream PHP 8.1.7+ default behavior for legacy peer compatibility), which means unexpected TLS EOF truncation is not treated as a fatal stream error.",
           "Known minimal-patch limitation verified in Phase 0 PHPT testing: raw EC key-parameter import via openssl_pkey_new(['ec' => ...]) (ecc.phpt) is not backported. Standard EC key generation, openssl_pkey_get_details(), ECDSA sign/verify, modern TLS 1.3, AES-256-GCM, RSA-2048/CSR/X509, curl HTTPS, and PDO MySQL TLS 1.3 are tested and supported."
         ],
+        "licensing": {
+          "primary_license": "PHP-3.01",
+          "helper_scripts_upstream": "https://github.com/docker-library/php",
+          "helper_scripts_commit": "6c58a766fb7ecb61a99803a05f2a41998cef2c29",
+          "helper_scripts_license": "MIT",
+          "php_group_written_permission_ref": null,
+          "written_offer_years": 3
+        },
+        "disclaimer": "Independent community build named 'OpenELS for PHP' per PHP License 3.01 Clause 4 ('Foo for PHP'); not affiliated with or endorsed by The PHP Group."
+      }
+    },
+    {
+      "path": "/api/v1/runtime/8.0.json",
+      "desc": "PHP 8.0 backport commit, SHA256-pinned Debian Salsa OpenSSL 3 patches, and three-variant tags",
+      "descZh": "OpenELS for PHP 8.0 锁定 Commit、2 个 Debian Salsa OpenSSL 3 补丁与三变体清单",
+      "sample": {
+        "schema_version": 1,
+        "product_type": "runtime-php",
+        "series": "8.0",
+        "recipe": "recipes/runtime-php/8.0.yaml",
+        "repository": "ghcr.io/open-els/els-for-php",
+        "architectures": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "variants": [
+          {
+            "variant": "cli",
+            "immutable_tag": "8.0.30-sec20261204-cli-r2",
+            "floating_tag": "8.0-cli",
+            "dockerfile": "images/runtime-php/8.0/cli/Dockerfile"
+          },
+          {
+            "variant": "fpm",
+            "immutable_tag": "8.0.30-sec20261204-fpm-r2",
+            "floating_tag": "8.0-fpm",
+            "dockerfile": "images/runtime-php/8.0/fpm/Dockerfile"
+          },
+          {
+            "variant": "apache",
+            "immutable_tag": "8.0.30-sec20261204-apache-r2",
+            "floating_tag": "8.0-apache",
+            "dockerfile": "images/runtime-php/8.0/apache/Dockerfile"
+          }
+        ],
+        "base_image": {
+          "repository": "docker.io/library/debian",
+          "tag": "bookworm-slim",
+          "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+          "apt_snapshot": "20261216T110000Z"
+        },
+        "upstream": {
+          "provider": "remicollet/php-src-security",
+          "maintenance_note": "Independent community build from Remi Collet security backports with 2 SHA256-pinned Debian Salsa OpenSSL 3.0 patches (minimal compatibility + bug 79589 EOF fix); not affiliated with or endorsed by The PHP Group.",
+          "repository": "https://github.com/remicollet/php-src-security",
+          "branch": "PHP-8.0-security-backports",
+          "commit": "ea2ef42c971f0850e5387361772e170369782821",
+          "commit_date": "2026-12-04T15:01:23Z",
+          "upstream_base_version": "8.0.30",
+          "patch_level": "sec20261204",
+          "backported_ghsa_count": 67,
+          "backported_cve_count": 77,
+          "openssl3_native": false,
+          "extra_patches": [
+            {
+              "file": "8.0/0041-Add-minimal-OpenSSL-3.0-patch.patch",
+              "sha256": "ef1499da7f055aeb2fe64d1b5fe753978223e1ed697081483ff9ead42df8f83d",
+              "source_url": "https://salsa.debian.org/php-team/php/-/blob/c5cd28003b8a1fa865f64b3ca5a311b8c26f6ed2/debian/patches/0041-Add-minimal-OpenSSL-3.0-patch.patch"
+            },
+            {
+              "file": "8.0/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch",
+              "sha256": "3383d1881379827e02b42842367666725f4f54f4364d937c6acb0ee67bce84a2",
+              "source_url": "https://salsa.debian.org/php-team/php/-/blob/c5cd28003b8a1fa865f64b3ca5a311b8c26f6ed2/debian/patches/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch"
+            }
+          ]
+        },
+        "known_limitations": [
+          "Built against Debian 12 OpenSSL 3.0 using two SHA256-pinned Debian Salsa compatibility patches (minimal OpenSSL 3.0 patch + bug 79589 EOF patch) because full legacy OpenSSL 3 patchsets conflict with newer remicollet security backports.",
+          "OpenSSL 3 default security policy disables legacy ciphers/protocols (RC4, Blowfish, RC2-40-CBC, TLS 1.0/1.1) unless a custom OPENSSL_CONF enables the legacy provider.",
+          "Bug-79589 compatibility patch sets SSL_OP_IGNORE_UNEXPECTED_EOF on OpenSSL 3 streams (matching upstream PHP 8.1.7+ default behavior for legacy peer compatibility), which means unexpected TLS EOF truncation is not treated as a fatal stream error.",
+          "Known minimal-patch limitation verified in Phase 0 PHPT testing: raw EC key-parameter import via openssl_pkey_new(['ec' => ...]) (ecc.phpt) is not backported. Standard EC key generation, openssl_pkey_get_details(), ECDSA sign/verify, modern TLS 1.3, AES-256-GCM, RSA-2048/CSR/X509, curl HTTPS, and PDO MySQL TLS 1.3 are tested and supported."
+        ],
+        "licensing": {
+          "primary_license": "PHP-3.01",
+          "helper_scripts_upstream": "https://github.com/docker-library/php",
+          "helper_scripts_commit": "6c58a766fb7ecb61a99803a05f2a41998cef2c29",
+          "helper_scripts_license": "MIT",
+          "php_group_written_permission_ref": null,
+          "written_offer_years": 3
+        },
+        "disclaimer": "Independent community build named 'OpenELS for PHP' per PHP License 3.01 Clause 4 ('Foo for PHP'); not affiliated with or endorsed by The PHP Group."
+      }
+    },
+    {
+      "path": "/api/v1/runtime/8.1.json",
+      "desc": "Pinned commit SHA, variant tags, native OpenSSL 3 flag, and PHP License 3.01 compliance metadata",
+      "descZh": "OpenELS for PHP 8.1 锁定 Commit SHA、原生 OpenSSL 3 标记与三变体清单",
+      "sample": {
+        "schema_version": 1,
+        "product_type": "runtime-php",
+        "series": "8.1",
+        "recipe": "recipes/runtime-php/8.1.yaml",
+        "repository": "ghcr.io/open-els/els-for-php",
+        "architectures": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "variants": [
+          {
+            "variant": "cli",
+            "immutable_tag": "8.1.34-sec20261204-cli-r3",
+            "floating_tag": "8.1-cli",
+            "dockerfile": "images/runtime-php/8.1/cli/Dockerfile"
+          },
+          {
+            "variant": "fpm",
+            "immutable_tag": "8.1.34-sec20261204-fpm-r3",
+            "floating_tag": "8.1-fpm",
+            "dockerfile": "images/runtime-php/8.1/fpm/Dockerfile"
+          },
+          {
+            "variant": "apache",
+            "immutable_tag": "8.1.34-sec20261204-apache-r3",
+            "floating_tag": "8.1-apache",
+            "dockerfile": "images/runtime-php/8.1/apache/Dockerfile"
+          }
+        ],
+        "base_image": {
+          "repository": "docker.io/library/debian",
+          "tag": "bookworm-slim",
+          "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+          "apt_snapshot": "20261216T110000Z"
+        },
+        "upstream": {
+          "provider": "remicollet/php-src-security",
+          "maintenance_note": "Independent community build from Remi Collet security backports; not affiliated with or endorsed by The PHP Group.",
+          "repository": "https://github.com/remicollet/php-src-security",
+          "branch": "PHP-8.1-security-backports",
+          "commit": "8acdc6cbe21d989693173fd31f214a46e8d053c5",
+          "commit_date": "2026-12-04T14:43:32Z",
+          "upstream_base_version": "8.1.34",
+          "patch_level": "sec20261204",
+          "backported_ghsa_count": 67,
+          "backported_cve_count": 67,
+          "openssl3_native": true,
+          "extra_patches": []
+        },
+        "known_limitations": [],
+        "licensing": {
+          "primary_license": "PHP-3.01",
+          "helper_scripts_upstream": "https://github.com/docker-library/php",
+          "helper_scripts_commit": "6c58a766fb7ecb61a99803a05f2a41998cef2c29",
+          "helper_scripts_license": "MIT",
+          "php_group_written_permission_ref": null,
+          "written_offer_years": 3
+        },
+        "disclaimer": "Independent community build named 'OpenELS for PHP' per PHP License 3.01 Clause 4 ('Foo for PHP'); not affiliated with or endorsed by The PHP Group."
+      }
+    },
+    {
+      "path": "/api/v1/runtime/8.2.json",
+      "desc": "PHP 8.2 pre-EOL staging commit, native OpenSSL 3 support, and PHP License 3.01 compliance metadata",
+      "descZh": "OpenELS for PHP 8.2 预演锁定 Commit、原生 OpenSSL 3 支持与三变体清单",
+      "sample": {
+        "schema_version": 1,
+        "product_type": "runtime-php",
+        "series": "8.2",
+        "recipe": "recipes/runtime-php/8.2.yaml",
+        "repository": "ghcr.io/open-els/els-for-php",
+        "architectures": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "variants": [
+          {
+            "variant": "cli",
+            "immutable_tag": "8.2.36-sec20261117-cli-r2",
+            "floating_tag": "8.2-cli",
+            "dockerfile": "images/runtime-php/8.2/cli/Dockerfile"
+          },
+          {
+            "variant": "fpm",
+            "immutable_tag": "8.2.36-sec20261117-fpm-r2",
+            "floating_tag": "8.2-fpm",
+            "dockerfile": "images/runtime-php/8.2/fpm/Dockerfile"
+          },
+          {
+            "variant": "apache",
+            "immutable_tag": "8.2.36-sec20261117-apache-r2",
+            "floating_tag": "8.2-apache",
+            "dockerfile": "images/runtime-php/8.2/apache/Dockerfile"
+          }
+        ],
+        "base_image": {
+          "repository": "docker.io/library/debian",
+          "tag": "bookworm-slim",
+          "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+          "apt_snapshot": "20261216T110000Z"
+        },
+        "upstream": {
+          "provider": "php/php-src (pre-EOL staging; transitions to remicollet/php-src-security post-2026-12-31)",
+          "maintenance_note": "Pre-EOL staging build anchored to official php-8.2.36 ahead of 2026-12-31 EOL; switches to remicollet/php-src-security PHP-8.2-security-backports upon first post-EOL security commit with Debian 12 bookworm-security cross-check.",
+          "repository": "https://github.com/php/php-src",
+          "branch": "PHP-8.2",
+          "commit": "bbc92cfe9a4f00a72bff5766b17842b0425b0050",
+          "commit_date": "2026-11-17T14:22:14Z",
+          "upstream_base_version": "8.2.36",
+          "patch_level": "sec20261117",
+          "backported_ghsa_count": 0,
+          "backported_cve_count": 0,
+          "openssl3_native": true,
+          "extra_patches": []
+        },
+        "known_limitations": [],
         "licensing": {
           "primary_license": "PHP-3.01",
           "helper_scripts_upstream": "https://github.com/docker-library/php",

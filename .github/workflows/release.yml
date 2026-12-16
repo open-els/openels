@@ -342,9 +342,6 @@ jobs:
                               "dockerfile": f"images/runtime-php/{recipe.series}/{variant}/Dockerfile",
                           })
                   if active_variants:
-                      rel_tag = f"runtime-{recipe.upstream.upstream_base_version}-{recipe.upstream.patch_level}"
-                      if recipe.revision > 1:
-                          rel_tag = f"{rel_tag}-r{recipe.revision}"
                       series_include.append({
                           "series_id": series_id,
                           "product_type": "runtime-php",
@@ -653,7 +650,7 @@ jobs:
           RC=$?
           set -e
           if [ "${RC}" -ne 0 ]; then
-            if printf '%s' "${VIEW_OUT}" | grep -qiE 'release not found|not found|404'; then
+            if printf '%s' "${VIEW_OUT}" | grep -qiE 'release not found|HTTP 404'; then
               echo "No existing base SRPM archive release found for ${BASE_SRPM_TAG}; will generate fresh base bundle"
               rm -f bundle/existing-base-srpm-index.json
               exit 0
@@ -1443,23 +1440,83 @@ jobs:
             BASE_TAR="bundle/artifacts/postgres-${SERIES}-srpms/${BASE_SRPM_TAG}-copyleft-srpms.tar"
             BASE_IDX="bundle/artifacts/postgres-${SERIES}-srpms/${BASE_SRPM_TAG}-index.json"
             LOCAL_SRPM_IDX="bundle/artifacts/postgres-${SERIES}-srpms/srpm-archive-index.json"
-            BASE_REL_JSON="$(gh release view "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets 2>/dev/null || true)"
-            if [ -z "${BASE_REL_JSON}" ]; then
+            set +e
+            BASE_REL_OUT="$(gh release view "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets 2>&1)"
+            BASE_RC=$?
+            set -e
+            BASE_NEEDS_VERIFY=0
+            if [ "${BASE_RC}" -ne 0 ]; then
+              if ! printf '%s' "${BASE_REL_OUT}" | grep -qiE 'release not found|HTTP 404'; then
+                echo "ERROR (fail-closed): Unable to query base SRPM release ${BASE_SRPM_TAG}: ${BASE_REL_OUT}" >&2
+                exit 1
+              fi
               test -s "${BASE_TAR}"
               test -s "${BASE_IDX}"
               BASE_NOTES="bundle/base-srpm-notes.md"
               printf 'Deduplicated AlmaLinux base-layer Copyleft SRPM archive (`%s`).\n\nShared across OpenELS AlmaLinux-based stacks sharing this exact pinned base image digest (3-year corresponding source archival).\n' "${BASE_SRPM_TAG}" > "${BASE_NOTES}"
-              gh release create "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft \
+              set +e
+              CREATE_OUT="$(gh release create "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --draft --latest=false \
                 --title "OpenELS Deduplicated Base Copyleft SRPM Archive (${BASE_SRPM_TAG})" \
                 --notes-file "${BASE_NOTES}" \
-                "${BASE_TAR}" "${BASE_IDX}"
-              gh release edit "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
-            else
-              if [ "$(printf '%s' "${BASE_REL_JSON}" | jq -r '.isDraft')" = "true" ]; then
-                echo "ERROR: Deduplicated base SRPM release ${BASE_SRPM_TAG} is stuck in draft state; inspect and clean up before publishing." >&2
-                exit 1
+                "${BASE_TAR}" "${BASE_IDX}" 2>&1)"
+              CREATE_RC=$?
+              set -e
+              if [ "${CREATE_RC}" -ne 0 ]; then
+                if printf '%s' "${CREATE_OUT}" | grep -qiE 'already exists|already_exists'; then
+                  BASE_REL_OUT="$(gh release view "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets)"
+                  BASE_NEEDS_VERIFY=1
+                else
+                  echo "ERROR: Failed to create base SRPM release ${BASE_SRPM_TAG}: ${CREATE_OUT}" >&2
+                  exit 1
+                fi
+              else
+                PROMOTED=0
+                for attempt in 1 2 3; do
+                  if gh release edit "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false --latest=false; then
+                    PROMOTED=1
+                    break
+                  fi
+                  sleep $((attempt * 5))
+                done
+                test "${PROMOTED}" -eq 1
               fi
-              BASE_ASSETS="$(printf '%s' "${BASE_REL_JSON}" | jq -r '.assets[].name')"
+            else
+              BASE_NEEDS_VERIFY=1
+            fi
+            if [ "${BASE_NEEDS_VERIFY}" -eq 1 ]; then
+              if [ "$(printf '%s' "${BASE_REL_OUT}" | jq -r '.isDraft')" = "true" ]; then
+                # Resumable draft recovery for base SRPM release: verify/upload missing assets and promote with retry
+                test -s "${BASE_TAR}"
+                test -s "${BASE_IDX}"
+                BASE_UPLOAD=()
+                for bf in "${BASE_TAR}" "${BASE_IDX}"; do
+                  bname="$(basename "${bf}")"
+                  lsize="$(stat -c '%s' "${bf}")"
+                  rsize="$(printf '%s' "${BASE_REL_OUT}" | jq -r --arg n "${bname}" '.assets[] | select(.name == $n) | .size' | head -n 1)"
+                  if [ -n "${rsize}" ]; then
+                    if [ "${rsize}" != "${lsize}" ]; then
+                      echo "ERROR: Draft base SRPM asset ${bname} size mismatch (remote=${rsize} != local=${lsize}); delete corrupt draft manually." >&2
+                      exit 1
+                    fi
+                  else
+                    BASE_UPLOAD+=("${bf}")
+                  fi
+                done
+                if [ "${#BASE_UPLOAD[@]}" -gt 0 ]; then
+                  gh release upload "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" "${BASE_UPLOAD[@]}"
+                fi
+                PROMOTED=0
+                for attempt in 1 2 3; do
+                  if gh release edit "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false --latest=false; then
+                    PROMOTED=1
+                    break
+                  fi
+                  sleep $((attempt * 5))
+                done
+                test "${PROMOTED}" -eq 1
+                BASE_REL_OUT="$(gh release view "${BASE_SRPM_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets)"
+              fi
+              BASE_ASSETS="$(printf '%s' "${BASE_REL_OUT}" | jq -r '.assets[].name')"
               if ! printf '%s\n' "${BASE_ASSETS}" | grep -Fxq "${BASE_SRPM_TAG}-copyleft-srpms.tar" || \
                  ! printf '%s\n' "${BASE_ASSETS}" | grep -Fxq "${BASE_SRPM_TAG}-index.json"; then
                 echo "ERROR: Published base SRPM release ${BASE_SRPM_TAG} is missing required tar or index asset!" >&2
@@ -1512,16 +1569,24 @@ jobs:
             printf '\nIncludes custom SPDX 2.3 SBOM, recipe-pinned OpenVEX v0.2.0, full-image Multi-Arch GPL/LGPL source manifest, and native `amd64` + `arm64` Trivy OS scans (0 fixable CRITICAL/HIGH CVEs). Named "OpenELS for PHP" per PHP License 3.01 Clause 4 ("Foo for PHP").\n' >> "${NOTES_FILE}"
           fi
 
-          # Support brand-new Releases, resumable draft recovery, and safe non-clobbering variant backfills
-          REL_JSON="$(gh release view "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets 2>/dev/null || true)"
-          if [ -n "${REL_JSON}" ]; then
-            IS_DRAFT="$(printf '%s' "${REL_JSON}" | jq -r '.isDraft')"
-            EXISTING_ASSETS="$(printf '%s' "${REL_JSON}" | jq -r '.assets[].name')"
+          # Support brand-new Releases, resumable draft recovery, and safe idempotent/non-clobbering variant backfills
+          set +e
+          REL_OUT="$(gh release view "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets 2>&1)"
+          REL_RC=$?
+          set -e
+          if [ "${REL_RC}" -eq 0 ]; then
+            IS_DRAFT="$(printf '%s' "${REL_OUT}" | jq -r '.isDraft')"
             UPLOAD_FILES=()
             for f in "${FILES[@]}"; do
               bname="$(basename "$f")"
-              if [ "${IS_DRAFT}" = "true" ] && printf '%s\n' "${EXISTING_ASSETS}" | grep -Fxq "${bname}"; then
-                echo "Skipping already-uploaded draft asset: ${bname}"
+              lsize="$(stat -c '%s' "$f")"
+              rsize="$(printf '%s' "${REL_OUT}" | jq -r --arg n "${bname}" '.assets[] | select(.name == $n) | .size' | head -n 1)"
+              if [ -n "${rsize}" ]; then
+                if [ "${rsize}" != "${lsize}" ]; then
+                  echo "ERROR: Existing release asset ${bname} size mismatch (remote=${rsize} != local=${lsize}); refusing to overwrite or proceed." >&2
+                  exit 1
+                fi
+                echo "Verified & skipping already-uploaded release asset: ${bname} (${rsize} bytes)"
                 continue
               fi
               UPLOAD_FILES+=("$f")
@@ -1533,8 +1598,8 @@ jobs:
             for V in "${VARIANTS[@]}"; do
               DIG="$(jq -r --arg v "$V" '.[$v]' bundle/digests.json)"
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
-              if [ "${IS_DRAFT}" = "true" ] && docker buildx imagetools inspect "${REPO}:${IMM}" >/dev/null 2>&1; then
-                # Resumable draft recovery: verify existing immutable tag matches this exact candidate digest
+              if docker buildx imagetools inspect "${REPO}:${IMM}" >/dev/null 2>&1; then
+                # Idempotent resume/backfill: verify existing immutable tag matches this exact candidate digest (never overwrite!)
                 verify_tag_digest "${REPO}:${IMM}" "${DIG}"
               else
                 assert_immutable_tag_absent "${REPO}:${IMM}"
@@ -1543,9 +1608,15 @@ jobs:
               fi
             done
             if [ "${IS_DRAFT}" = "true" ]; then
-              gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+              gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --notes-file "${NOTES_FILE}" --draft=false
+            else
+              gh release edit "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --notes-file "${NOTES_FILE}"
             fi
           else
+            if ! printf '%s' "${REL_OUT}" | grep -qiE 'release not found|HTTP 404'; then
+              echo "ERROR (fail-closed): Unable to query release ${REL_TAG}: ${REL_OUT}" >&2
+              exit 1
+            fi
             # Brand-new release: enforce strict fail-closed tag absence before creating draft
             for V in "${VARIANTS[@]}"; do
               IMM="$(echo "${IMMUTABLE_MAP_JSON}" | jq -r --arg v "$V" '.[$v]')"
@@ -1577,7 +1648,7 @@ jobs:
   cleanup-candidates:
     name: Clean Up Temporary Candidate Tags
     needs: [plan, assemble-candidate, verify-amd64-candidate, verify-arm64-candidate, sign-and-attest, publish-assets]
-    if: always() && needs.plan.result == 'success' && needs.plan.outputs.has_work == 'true'
+    if: needs.plan.result == 'success' && needs.plan.outputs.has_work == 'true' && needs.publish-assets.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

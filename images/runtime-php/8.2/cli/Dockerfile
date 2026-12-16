@@ -90,7 +90,7 @@ RUN set -eux; \
     cp LICENSE /usr/share/doc/openels/PHP-LICENSE-3.01; \
     cp Zend/LICENSE /usr/share/doc/openels/ZEND-LICENSE; \
     cp NEWS /usr/share/doc/openels/UPSTREAM-NEWS; \
-    printf '{"product":"openels-for-php","series":"8.2","variant":"cli","base_version":"8.2.36","patch_level":"sec20261117","source_repo":"https://github.com/php/php-src","source_commit":"bbc92cfe9a4f00a72bff5766b17842b0425b0050"}\n' > /usr/share/doc/openels/openels-metadata.json; \
+    printf '{"product":"openels-for-php","series":"8.2","variant":"cli","base_version":"8.2.36","patch_level":"sec20261117","source_repo":"https://github.com/php/php-src","source_commit":"bbc92cfe9a4f00a72bff5766b17842b0425b0050","pear_phar_repo":"https://github.com/pear/pearweb_phars","pear_phar_commit":"72aa5f771f56aaf826641b21159453f993e44450","pear_phar_sha256":"a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039"}\n' > /usr/share/doc/openels/openels-metadata.json; \
     rm -rf .git; \
     ./buildconf --force; \
     tar -cJf /usr/src/php.tar.xz -C /usr/src php; \
@@ -98,8 +98,8 @@ RUN set -eux; \
       curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 180 \
         "https://raw.githubusercontent.com/pear/pearweb_phars/72aa5f771f56aaf826641b21159453f993e44450/install-pear-nozlib.phar" \
         -o pear/install-pear-nozlib.phar; \
-      echo "a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039  pear/install-pear-nozlib.phar" | sha256sum -c -; \
     fi; \
+    echo "a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039  pear/install-pear-nozlib.phar" | sha256sum -c -; \
     gnuArch="$(dpkg-architecture --query DEB_BUILD_GNU_TYPE)"; \
     debMultiarch="$(dpkg-architecture --query DEB_BUILD_MULTIARCH)"; \
     export CFLAGS="$PHP_CFLAGS" CPPFLAGS="$PHP_CPPFLAGS" LDFLAGS="$PHP_LDFLAGS"; \

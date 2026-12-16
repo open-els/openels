@@ -37,7 +37,7 @@ RUN set -eux; \
     # 1. Pre-create fixed UID/GID 999 BEFORE RPM installation (prevents AlmaLinux default UID 26)
     groupadd --system --gid 999 postgres; \
     useradd --system --uid 999 --gid 999 --home-dir /var/lib/postgresql --create-home --shell /bin/bash postgres; \
-    chmod 1777 /var/lib/postgresql; \
+    chmod 0750 /var/lib/postgresql; \
     mkdir -p /var/lib/postgresql/data /var/run/postgresql /docker-entrypoint-initdb.d /usr/share/doc/openels /usr/local/lib/openels; \
     chown -R postgres:postgres /var/lib/postgresql /var/run/postgresql; \
     chmod 0700 /var/lib/postgresql/data; \
@@ -55,7 +55,8 @@ RUN set -eux; \
         rm -f "${dest}"; \
         if curl --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 300 -fsSL --retry 4 --retry-delay 2 -o "${dest}" "${candidate_url}" \
           && printf '%s  %s\n' "${expected_sha}" "${dest}" | sha256sum -c - \
-          && rpmkeys --checksig "${dest}"; then \
+          && rpmkeys --checksig "${dest}" \
+          && test -n "$(rpm -qp --qf '%{SIGPGP:pgpsig}%{SIGGPG:pgpsig}' "${dest}")"; then \
           return 0; \
         fi; \
       done; \

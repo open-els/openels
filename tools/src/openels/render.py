@@ -327,22 +327,38 @@ def _build_website_data_js(
                 "sample": mysql_by_series["8.0"],
             }
         )
-    if "8.1" in php_by_series:
-        api_endpoints.append(
-            {
-                "path": "/api/v1/runtime/8.1.json",
-                "desc": "Pinned commit SHA, variant tags, native OpenSSL 3 flag, and PHP License 3.01 compliance metadata",
-                "descZh": "OpenELS for PHP 8.1 锁定 Commit SHA、原生 OpenSSL 3 标记与三变体清单",
-                "sample": php_by_series["8.1"],
-            }
+    php_endpoint_descs: dict[str, tuple[str, str]] = {
+        "7.4": (
+            "PHP 7.4 backport commit, SHA256-pinned Debian Salsa OpenSSL 3 patches, and disclosed limitations",
+            "OpenELS for PHP 7.4 锁定 Commit、2 个 Debian Salsa 补丁哈希与边界说明",
+        ),
+        "8.0": (
+            "PHP 8.0 backport commit, SHA256-pinned Debian Salsa OpenSSL 3 patches, and three-variant tags",
+            "OpenELS for PHP 8.0 锁定 Commit、2 个 Debian Salsa OpenSSL 3 补丁与三变体清单",
+        ),
+        "8.1": (
+            "Pinned commit SHA, variant tags, native OpenSSL 3 flag, and PHP License 3.01 compliance metadata",
+            "OpenELS for PHP 8.1 锁定 Commit SHA、原生 OpenSSL 3 标记与三变体清单",
+        ),
+        "8.2": (
+            "PHP 8.2 pre-EOL staging commit, native OpenSSL 3 support, and PHP License 3.01 compliance metadata",
+            "OpenELS for PHP 8.2 预演锁定 Commit、原生 OpenSSL 3 支持与三变体清单",
+        ),
+    }
+    for php_series in sorted(php_by_series, key=lambda s: tuple(int(p) for p in s.split("."))):
+        desc_en, desc_zh = php_endpoint_descs.get(
+            php_series,
+            (
+                f"OpenELS for PHP {php_series} pinned commit SHA, variant tags, and PHP License 3.01 metadata",
+                f"OpenELS for PHP {php_series} 锁定 Commit SHA、变体标签与许可合规元数据",
+            ),
         )
-    if "7.4" in php_by_series:
         api_endpoints.append(
             {
-                "path": "/api/v1/runtime/7.4.json",
-                "desc": "PHP 7.4 backport commit, SHA256-pinned Debian Salsa OpenSSL 3 patches, and disclosed limitations",
-                "descZh": "OpenELS for PHP 7.4 锁定 Commit、2 个 Debian Salsa 补丁哈希与边界说明",
-                "sample": php_by_series["7.4"],
+                "path": f"/api/v1/runtime/{php_series}.json",
+                "desc": desc_en,
+                "descZh": desc_zh,
+                "sample": php_by_series[php_series],
             }
         )
     if "1.24" in nginx_by_series:

@@ -130,6 +130,8 @@ def compare_deb_versions(a: str, b: str) -> int:
     def split_ver(v: str) -> tuple[int, str, str]:
         if ":" in v:
             ep_str, rest = v.split(":", 1)
+            if not ep_str.isdigit():
+                raise ValueError(f"Invalid non-numeric Debian epoch in version {v!r}")
             epoch = int(ep_str)
         else:
             epoch, rest = 0, v
@@ -677,14 +679,17 @@ def watch_mysql_recipe(
                 f"{up.source_name} in {up.series}/{up.pocket}"
             )
 
-        # Sort deterministically by Debian version (highest first), then date_published
+        # Sort deterministically by Debian version (highest first), then date_published (strict total order)
         def _cmp_entry(e1: dict[str, object], e2: dict[str, object]) -> int:
             v_cmp = compare_deb_versions(
                 str(e1["source_package_version"]), str(e2["source_package_version"])
             )
             if v_cmp != 0:
                 return v_cmp
-            return -1 if str(e1.get("date_published", "")) < str(e2.get("date_published", "")) else 1
+            d1, d2 = str(e1.get("date_published", "")), str(e2.get("date_published", ""))
+            if d1 != d2:
+                return -1 if d1 < d2 else 1
+            return 0
 
         entries.sort(key=cmp_to_key(_cmp_entry), reverse=True)
         entry = entries[0]
@@ -1001,7 +1006,7 @@ def watch_debian_recipe(
 
     sources_url = f"https://deb.debian.org/debian-security/dists/{up.suite}/{up.component}/source/Sources.xz"
     resp = _get_with_retry(public_client, sources_url, allowed_hosts=ALLOWED_DEBIAN_SOURCE_HOSTS)
-    sources_text = lzma.decompress(resp.content).decode("utf-8", errors="replace")
+    sources_text = decompress_bounded(resp.content, "Sources.xz").decode("utf-8", errors="replace")
     parsed = parse_debian_sources_stanza(sources_text, up.source_name, series_prefix=recipe.series)
     if parsed is None:
         raise RuntimeError(

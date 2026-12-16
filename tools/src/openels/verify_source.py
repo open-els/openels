@@ -230,7 +230,7 @@ def _verify_inrelease_chain(
             f"expected ({expected_src_sha}, {expected_src_size}B), got ({actual_src_sha}, {len(src_bytes)}B)"
         )
 
-    sources_text = lzma.decompress(src_bytes).decode("utf-8", errors="replace")
+    sources_text = decompress_bounded(src_bytes, "Sources.xz").decode("utf-8", errors="replace")
     return parse_sources_index_checksums(sources_text, source_name, package_version)
 
 

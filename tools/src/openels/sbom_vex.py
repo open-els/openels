@@ -396,15 +396,16 @@ def inspect_image_dpkg_packages(local_image_tag: str) -> list[InstalledDebPackag
     return parse_dpkg_inspection_tsv(proc.stdout)
 
 
-def _snapshot_pool_hints(recipe: Recipe, source_pkg: str) -> list[str]:
+def _snapshot_pool_hints(recipe: Recipe, source_pkg: str, source_ver: str = "") -> list[str]:
     prefix = source_pkg[:4] if source_pkg.startswith("lib") else source_pkg[:1]
     snap = recipe.base_image.apt_snapshot
     if isinstance(recipe, (MysqlRecipe, NginxRecipe)):
         return [f"https://snapshot.ubuntu.com/ubuntu/{snap}/pool/main/{prefix}/{source_pkg}/"]
-    return [
-        f"https://snapshot.debian.org/archive/debian/{snap}/pool/main/{prefix}/{source_pkg}/",
-        f"https://snapshot.debian.org/archive/debian-security/{snap}/pool/updates/main/{prefix}/{source_pkg}/",
-    ]
+    deb_main = f"https://snapshot.debian.org/archive/debian/{snap}/pool/main/{prefix}/{source_pkg}/"
+    deb_sec = f"https://snapshot.debian.org/archive/debian-security/{snap}/pool/updates/main/{prefix}/{source_pkg}/"
+    if isinstance(recipe, RedisRecipe) or "+deb" in source_ver or "~deb" in source_ver:
+        return [deb_sec, deb_main]
+    return [deb_main, deb_sec]
 
 
 def build_gpl_source_manifest(
@@ -433,7 +434,7 @@ def build_gpl_source_manifest(
 
     source_entries = []
     for (src_pkg, src_ver), bins in sorted(grouped.items()):
-        urls = _snapshot_pool_hints(recipe, src_pkg)
+        urls = _snapshot_pool_hints(recipe, src_pkg, src_ver)
         source_entries.append(
             {
                 "source_package": src_pkg,
@@ -514,9 +515,12 @@ def parse_rpm_inspection_tsv(tsv_text: str) -> list[InstalledRpmPackage]:
         name, evr, arch, srpm, lic_expr = (p.strip() for p in parts)
         if not name or not evr:
             raise ValueError(f"Empty package name or EVR in rpm TSV at line {lineno}: {raw_line!r}")
-        if srpm == "(none)" or name == "gpg-pubkey":
+        if name == "gpg-pubkey":
             # RPM database GPG pubkey pseudo-entry (no binary payload or SRPM)
             continue
+        if not srpm or srpm == "(none)":
+            # Never silently drop real installed RPMs lacking SOURCERPM (Gate G5 fail-closed, P1-1)
+            srpm = f"<MISSING-SOURCERPM:{name}-{evr}.{arch}>"
         lic_eval = evaluate_rpm_license(lic_expr)
         rows.append(
             InstalledRpmPackage(
@@ -614,7 +618,9 @@ def build_rpm_copyleft_source_manifest(
         arch_info = archive_by_srpm.get(srpm)
         effectively_archived = False
         archive_gap_reason: str | None = None
-        if arch_info is None:
+        if srpm.startswith("<MISSING-SOURCERPM:"):
+            archive_gap_reason = "no SOURCERPM recorded in rpmdb"
+        elif arch_info is None:
             archive_gap_reason = "missing from srpm-archive-index.json"
         else:
             srpm_sha = str(arch_info.get("sha256") or "")

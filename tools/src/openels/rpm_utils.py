@@ -70,6 +70,8 @@ def decompress_bounded(
         tail = decomp.flush(max_bytes + 1 - len(out))
         if len(out) + len(tail) > max_bytes:
             raise ValueError(f"Decompressed payload for {href!r} exceeds limit of {max_bytes} bytes")
+        if not decomp.eof:
+            raise ValueError(f"Truncated or incomplete gzip stream for {href!r}")
         return out + tail
     if href.endswith(".xz"):
         decomp_xz = lzma.LZMADecompressor()

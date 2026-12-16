@@ -224,11 +224,15 @@ openels_detect_os_family() {
 openels_detect_icu_version() {
   _oels_icu=""
   if command -v rpm >/dev/null 2>&1; then
-    _oels_icu="$(rpm -q --qf '%{VERSION}\n' libicu 2>/dev/null | head -n 1 || true)"
+    if rpm -q --quiet libicu >/dev/null 2>&1; then
+      _oels_icu="$(rpm -q --qf '%{VERSION}\n' libicu 2>/dev/null | head -n 1 || true)"
+    fi
   elif command -v dpkg-query >/dev/null 2>&1; then
-    _oels_icu="$(dpkg-query -W -f='${Version}\n' 'libicu[0-9]*' 2>/dev/null | head -n 1 | sed 's/-[^-]*$//' || true)"
+    _oels_icu="$(dpkg-query -W -f='${Package}\t${Version}\n' 'libicu[0-9]*' 2>/dev/null | sort | head -n 1 | awk -F'\t' '{print $2}' | sed 's/-[^-]*$//' || true)"
   fi
-  [ -n "$_oels_icu" ] || _oels_icu="none"
+  if ! printf '%s' "$_oels_icu" | grep -Eq '^[0-9]+(\.[0-9]+)*$'; then
+    _oels_icu="none"
+  fi
   printf '%s' "$_oels_icu"
 }
 
@@ -264,14 +268,18 @@ openels_write_meta_stamp() {
 
   _oels_created_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   _oels_tmp_stamp="$(mktemp "$(dirname -- "$_oels_stamp_file")/.openels-meta.XXXXXX")"
-  printf '{"schema_version":2,"product":"%s","series":"%s","distro_id":"%s","os_family":"%s","glibc_version":"%s","icu_version":"%s","created_at":"%s"}\n' \
+  if ! printf '{"schema_version":2,"product":"%s","series":"%s","distro_id":"%s","os_family":"%s","glibc_version":"%s","icu_version":"%s","created_at":"%s"}\n' \
     "$(_oels_json_escape "$_oels_product")" \
     "$(_oels_json_escape "$_oels_series")" \
     "$(_oels_json_escape "$_oels_distro_id")" \
     "$(_oels_json_escape "$_oels_os_family")" \
     "$(_oels_json_escape "$_oels_glibc_ver")" \
     "$(_oels_json_escape "$_oels_icu_ver")" \
-    "$(_oels_json_escape "$_oels_created_at")" > "$_oels_tmp_stamp"
-  chmod 0644 -- "$_oels_tmp_stamp"
-  mv -f -- "$_oels_tmp_stamp" "$_oels_stamp_file"
+    "$(_oels_json_escape "$_oels_created_at")" > "$_oels_tmp_stamp" \
+    || ! chmod 0644 -- "$_oels_tmp_stamp" \
+    || ! mv -f -- "$_oels_tmp_stamp" "$_oels_stamp_file"; then
+    rm -f -- "$_oels_tmp_stamp"
+    openels_log_err "Failed to write metadata stamp atomically: $_oels_stamp_file"
+    exit 1
+  fi
 }
