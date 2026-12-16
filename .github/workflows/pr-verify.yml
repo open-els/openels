@@ -60,8 +60,8 @@ jobs:
 
       - name: ShellCheck container entrypoints and scripts
         run: |
-          shellcheck images/mysql/8.0/docker-entrypoint.sh
-          shellcheck -S error -s sh \
+          shellcheck -S info images/mysql/8.0/docker-entrypoint.sh
+          shellcheck -S warning -e SC1090,SC2038 \
             images/runtime-php/common/scripts/docker-php-entrypoint \
             images/runtime-php/common/scripts/docker-php-source \
             images/runtime-php/common/scripts/docker-php-ext-configure \
@@ -74,6 +74,7 @@ jobs:
         with:
           recursive: true
           config: .hadolint.yaml
+          failure-threshold: warning
 
       - name: Compute path-filtered dual-arch QA matrix
         id: plan

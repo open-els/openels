@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from functools import cmp_to_key
@@ -32,6 +31,7 @@ from openels.models import (
     MysqlRecipe,
     RuntimePhpRecipe,
     SourceFileRef,
+    atomic_write_text,
     load_all_recipes,
 )
 
@@ -144,6 +144,7 @@ class MysqlWatchResult(BaseModel):
     series: str
     current_version: str
     latest_version: str
+    evaluated_version: str
     update_available: bool
     component: str
     date_published: str
@@ -167,7 +168,7 @@ class MysqlWatchResult(BaseModel):
             raise ValueError(f"Invalid series: {v!r}")
         return v
 
-    @field_validator("current_version", "latest_version")
+    @field_validator("current_version", "latest_version", "evaluated_version")
     @classmethod
     def check_pkg_ver(cls, v: str) -> str:
         if not SAFE_PKG_VER_RE.match(v):
@@ -219,6 +220,7 @@ class RuntimePhpWatchResult(BaseModel):
     branch: str
     current_commit: str
     latest_commit: str
+    evaluated_commit: str
     commit_date: str
     patch_level: str
     update_available: bool
@@ -249,7 +251,7 @@ class RuntimePhpWatchResult(BaseModel):
             raise ValueError(f"Invalid branch: {v!r}")
         return v
 
-    @field_validator("current_commit", "latest_commit")
+    @field_validator("current_commit", "latest_commit", "evaluated_commit")
     @classmethod
     def check_commit(cls, v: str) -> str:
         if not COMMIT_RE.match(v):
@@ -438,81 +440,106 @@ def watch_mysql_recipe(
     recipe_rel_path: str,
     recipe: MysqlRecipe,
     cross_check_limit: int = 25,
+    *,
+    pinned_only: bool = False,
 ) -> MysqlWatchResult:
-    """Query Launchpad / Ubuntu changelogs / Ubuntu CVE API using an UNAUTHENTICATED client."""
+    """Query Launchpad / Ubuntu changelogs / Ubuntu CVE API using an UNAUTHENTICATED client.
+
+    When pinned_only=True (used by release.yml for OpenVEX generation), evaluates changelog CVEs
+    and Ubuntu CVE fixed-version predicates strictly against recipe.upstream.package_version rather
+    than Launchpad's moving latest version, preventing false 'fixed' claims if upstream advances.
+    """
     up = recipe.upstream
-    lp_params = {
-        "ws.op": "getPublishedSources",
-        "source_name": up.source_name,
-        "distro_series": f"https://api.launchpad.net/1.0/ubuntu/{up.series}",
-        "pocket": up.pocket,
-        "ws.order_by": "-date_published",
-        "ws.size": "5",
-    }
-    resp = _get_with_retry(
-        public_client,
-        "https://api.launchpad.net/1.0/ubuntu/+archive/primary",
-        params=lp_params,
-    )
-    entries = [
-        e
-        for e in resp.json().get("entries", [])
-        if e.get("status") == "Published" and e.get("source_package_version")
-    ]
-    if not entries:
-        raise RuntimeError(
-            f"No published Ubuntu sources for {up.source_name} in {up.series}/{up.pocket}"
+    if pinned_only:
+        latest_version = up.package_version
+        evaluated_version = up.package_version
+        component = up.component
+        date_published = up.date_published
+        source_files = list(up.source_files)
+        changelog_url = up.changelog_url
+        update_available = False
+    else:
+        lp_params = {
+            "ws.op": "getPublishedSources",
+            "source_name": up.source_name,
+            "distro_series": f"https://api.launchpad.net/1.0/ubuntu/{up.series}",
+            "pocket": up.pocket,
+            "ws.order_by": "-date_published",
+            "ws.size": "5",
+        }
+        resp = _get_with_retry(
+            public_client,
+            "https://api.launchpad.net/1.0/ubuntu/+archive/primary",
+            params=lp_params,
         )
+        entries = [
+            e
+            for e in resp.json().get("entries", [])
+            if e.get("status") == "Published" and e.get("source_package_version")
+        ]
+        if not entries:
+            raise RuntimeError(
+                f"No published Ubuntu sources for {up.source_name} in {up.series}/{up.pocket}"
+            )
 
-    # Sort deterministically by Debian version (highest first), then date_published
-    def _cmp_entry(e1: dict[str, object], e2: dict[str, object]) -> int:
-        v_cmp = compare_deb_versions(
-            str(e1["source_package_version"]), str(e2["source_package_version"])
+        # Sort deterministically by Debian version (highest first), then date_published
+        def _cmp_entry(e1: dict[str, object], e2: dict[str, object]) -> int:
+            v_cmp = compare_deb_versions(
+                str(e1["source_package_version"]), str(e2["source_package_version"])
+            )
+            if v_cmp != 0:
+                return v_cmp
+            return -1 if str(e1.get("date_published", "")) < str(e2.get("date_published", "")) else 1
+
+        entries.sort(key=cmp_to_key(_cmp_entry), reverse=True)
+        entry = entries[0]
+
+        latest_version = str(entry["source_package_version"])
+        if not SAFE_PKG_VER_RE.match(latest_version):
+            raise ValueError(f"Unexpected Ubuntu package version format: {latest_version!r}")
+        evaluated_version = latest_version
+
+        component = str(entry["component_name"])
+        if component != "main":
+            raise RuntimeError(
+                f"Policy violation (G5): {up.source_name} moved to component {component!r}; only 'main' allowed"
+            )
+
+        self_link = str(entry.get("self_link", ""))
+        parsed_self = urlparse(self_link)
+        if parsed_self.scheme != "https" or parsed_self.hostname not in ALLOWED_LAUNCHPAD_API_HOSTS:
+            raise ValueError(f"Untrusted Launchpad self_link host rejected: {self_link!r}")
+
+        src_files_resp = _get_with_retry(
+            public_client, self_link, params={"ws.op": "sourceFileUrls"}
         )
-        if v_cmp != 0:
-            return v_cmp
-        return -1 if str(e1.get("date_published", "")) < str(e2.get("date_published", "")) else 1
-
-    entries.sort(key=cmp_to_key(_cmp_entry), reverse=True)
-    entry = entries[0]
-
-    latest_version = str(entry["source_package_version"])
-    if not SAFE_PKG_VER_RE.match(latest_version):
-        raise ValueError(f"Unexpected Ubuntu package version format: {latest_version!r}")
-
-    component = str(entry["component_name"])
-    if component != "main":
-        raise RuntimeError(
-            f"Policy violation (G5): {up.source_name} moved to component {component!r}; only 'main' allowed"
+        source_files = [
+            SourceFileRef(filename=u.rsplit("/", 1)[-1], url=u) for u in src_files_resp.json()
+        ]
+        date_published = str(entry["date_published"])
+        prefix = up.source_name[:4] if up.source_name.startswith("lib") else up.source_name[:1]
+        changelog_url = (
+            f"https://changelogs.ubuntu.com/changelogs/pool/{component}/{prefix}/"
+            f"{up.source_name}/{up.source_name}_{latest_version}/changelog"
         )
+        # Strictly monotonic: never treat an older upstream version as an update (prevents downgrade)
+        update_available = compare_deb_versions(latest_version, up.package_version) > 0
 
-    self_link = str(entry.get("self_link", ""))
-    parsed_self = urlparse(self_link)
-    if parsed_self.scheme != "https" or parsed_self.hostname not in ALLOWED_LAUNCHPAD_API_HOSTS:
-        raise ValueError(f"Untrusted Launchpad self_link host rejected: {self_link!r}")
-
-    src_files_resp = _get_with_retry(
-        public_client, self_link, params={"ws.op": "sourceFileUrls"}
-    )
-    source_files = [
-        SourceFileRef(filename=u.rsplit("/", 1)[-1], url=u) for u in src_files_resp.json()
-    ]
-
-    prefix = up.source_name[:4] if up.source_name.startswith("lib") else up.source_name[:1]
-    changelog_url = (
-        f"https://changelogs.ubuntu.com/changelogs/pool/{component}/{prefix}/"
-        f"{up.source_name}/{up.source_name}_{latest_version}/changelog"
-    )
     cl_resp = _get_with_retry(public_client, changelog_url)
     cl_text = cl_resp.text
 
     baseline = up.eol_baseline_version
-    if baseline not in cl_text:
+    baseline_re = re.compile(
+        rf"^{re.escape(up.source_name)}\s+\({re.escape(baseline)}\)\s+",
+        re.MULTILINE,
+    )
+    baseline_matches = list(baseline_re.finditer(cl_text))
+    if len(baseline_matches) != 1:
         raise RuntimeError(
-            f"Expected EOL baseline marker {baseline!r} not found in Ubuntu changelog {changelog_url}; "
-            "refusing to ingest entire historical changelog"
+            f"Expected exactly 1 EOL baseline header '{up.source_name} ({baseline})' in Ubuntu changelog "
+            f"{changelog_url}, found {len(baseline_matches)}; refusing ambiguous changelog slice"
         )
-    post_eol_section = cl_text.split(baseline, 1)[0]
+    post_eol_section = cl_text[: baseline_matches[0].start()]
     cves = sorted(set(CVE_RE.findall(post_eol_section)))
     patches = sorted(set(PATCH_RE.findall(post_eol_section)))
 
@@ -532,16 +559,17 @@ def watch_mysql_recipe(
                 rel_status == "released"
                 and bool(fixed_ver)
                 and bool(SAFE_PKG_VER_RE.match(fixed_ver))
-                and compare_deb_versions(latest_version, fixed_ver) >= 0
+                and compare_deb_versions(evaluated_version, fixed_ver) >= 0
             )
             if is_fixed:
                 verified_fixed.append(cve)
             elif rel_status == "not-affected":
                 not_affected.append(cve)
             cross_check[cve] = (
-                f"release={up.series} release_status={rel_status} "
-                f"fixed_version={fixed_ver or 'none'} verified_fixed={str(is_fixed).lower()} "
-                f"priority={cj.get('priority')} notices={','.join(notices[:3])}"
+                f"release={up.series} evaluated_version={evaluated_version} "
+                f"release_status={rel_status} fixed_version={fixed_ver or 'none'} "
+                f"verified_fixed={str(is_fixed).lower()} priority={cj.get('priority')} "
+                f"notices={','.join(notices[:3])}"
             )
         else:
             cross_check[cve] = f"HTTP {r.status_code}"
@@ -551,9 +579,10 @@ def watch_mysql_recipe(
         series=recipe.series,
         current_version=up.package_version,
         latest_version=latest_version,
-        update_available=(latest_version != up.package_version),
+        evaluated_version=evaluated_version,
+        update_available=update_available,
         component=component,
-        date_published=str(entry["date_published"]),
+        date_published=date_published,
         changelog_url=changelog_url,
         source_files=source_files,
         security_patches=patches,
@@ -571,33 +600,54 @@ def watch_runtime_php_recipe(
     recipe: RuntimePhpRecipe,
     cross_check_limit: int = 25,
     ghsa_cache: dict[str, tuple[int, dict[str, object] | None]] | None = None,
+    *,
+    pinned_only: bool = False,
 ) -> RuntimePhpWatchResult:
-    """Query GitHub API (with github_client) and raw NEWS (with unauthenticated public_client)."""
+    """Query GitHub API (with github_client) and raw NEWS (with unauthenticated public_client).
+
+    When pinned_only=True (used by release.yml for OpenVEX generation), fetches NEWS strictly at
+    recipe.upstream.commit rather than the moving upstream branch HEAD.
+    """
     up = recipe.upstream
     repo_slug = up.repository.removeprefix("https://github.com/").rstrip("/")
 
-    c_resp = _get_with_retry(
-        github_client, f"https://api.github.com/repos/{repo_slug}/commits/{up.branch}"
-    )
-    c_data = c_resp.json()
-    head_sha = str(c_data["sha"])
-    if not COMMIT_RE.match(head_sha):
-        raise ValueError(f"Invalid GitHub commit SHA: {head_sha!r}")
+    if pinned_only:
+        head_sha = up.commit
+        evaluated_commit = up.commit
+        commit_date = up.commit_date
+        patch_level = up.patch_level
+        cmp_status = "identical"
+        history_rewritten = False
+        update_available = False
+    else:
+        c_resp = _get_with_retry(
+            github_client, f"https://api.github.com/repos/{repo_slug}/commits/{up.branch}"
+        )
+        c_data = c_resp.json()
+        head_sha = str(c_data["sha"])
+        if not COMMIT_RE.match(head_sha):
+            raise ValueError(f"Invalid GitHub commit SHA: {head_sha!r}")
+        evaluated_commit = head_sha
 
-    commit_date = str(c_data["commit"]["committer"]["date"])
-    date_digits = re.sub(r"[^0-9]", "", commit_date[:10])
-    patch_level = f"sec{date_digits}" if len(date_digits) == 8 else up.patch_level
+        commit_date = str(c_data["commit"]["committer"]["date"])
+        date_digits = re.sub(r"[^0-9]", "", commit_date[:10])
+        if len(date_digits) != 8:
+            raise ValueError(
+                f"Unable to derive YYYYMMDD patch_level from upstream commit_date {commit_date!r}"
+            )
+        patch_level = f"sec{date_digits}"
 
-    # Anti-force-push ancestry verification against current pinned commit
-    cmp_resp = _get_with_retry(
-        github_client, f"https://api.github.com/repos/{repo_slug}/compare/{up.commit}...{head_sha}"
-    )
-    cmp_status = str(cmp_resp.json().get("status", "unknown"))
-    history_rewritten = cmp_status not in ("identical", "ahead")
+        # Anti-force-push ancestry verification against current pinned commit
+        cmp_resp = _get_with_retry(
+            github_client, f"https://api.github.com/repos/{repo_slug}/compare/{up.commit}...{head_sha}"
+        )
+        cmp_status = str(cmp_resp.json().get("status", "unknown"))
+        history_rewritten = cmp_status not in ("identical", "ahead")
+        update_available = head_sha != up.commit
 
-    # Fetch NEWS at immutable commit SHA via unauthenticated public client (never leak GITHUB_TOKEN)
+    # Fetch NEWS at exact evaluated_commit SHA via unauthenticated public client (never leak GITHUB_TOKEN)
     news_resp = _get_with_retry(
-        public_client, f"https://raw.githubusercontent.com/{repo_slug}/{head_sha}/NEWS"
+        public_client, f"https://raw.githubusercontent.com/{repo_slug}/{evaluated_commit}/NEWS"
     )
     news_head = news_resp.text[:25000]
     backports = BACKPORT_RE.findall(news_head)
@@ -625,7 +675,8 @@ def watch_runtime_php_recipe(
             state = str(adv.get("state") or "")
             adv_cve = str(adv.get("cve_id") or "")
             ghsa_check[ghsa] = (
-                f"state={state} | {adv.get('severity')} | {adv_cve or 'no-cve'} | "
+                f"commit={evaluated_commit[:12]} | news_backport_listed=true | "
+                f"advisory_state={state} | {adv.get('severity')} | {adv_cve or 'no-cve'} | "
                 f"{str(adv.get('summary') or '')[:60]}"
             )
             if state == "published":
@@ -641,9 +692,10 @@ def watch_runtime_php_recipe(
         branch=up.branch,
         current_commit=up.commit,
         latest_commit=head_sha,
+        evaluated_commit=evaluated_commit,
         commit_date=commit_date,
         patch_level=patch_level,
-        update_available=(head_sha != up.commit),
+        update_available=update_available,
         ancestor_status=cmp_status,
         history_rewritten=history_rewritten,
         backported_from=backports[:10],
@@ -658,6 +710,8 @@ def run_watch(
     repo_root: Path,
     target: Literal["all", "mysql", "runtime-php"] = "all",
     cross_check_limit: int = 25,
+    *,
+    pinned_only: bool = False,
 ) -> WatchReport:
     repo_root = repo_root.resolve()
     mysql_results: list[MysqlWatchResult] = []
@@ -674,7 +728,11 @@ def run_watch(
             if isinstance(recipe, MysqlRecipe) and target in ("all", "mysql"):
                 mysql_results.append(
                     watch_mysql_recipe(
-                        public_client, rel, recipe, cross_check_limit=cross_check_limit
+                        public_client,
+                        rel,
+                        recipe,
+                        cross_check_limit=cross_check_limit,
+                        pinned_only=pinned_only,
                     )
                 )
             elif isinstance(recipe, RuntimePhpRecipe) and target in ("all", "runtime-php"):
@@ -686,6 +744,7 @@ def run_watch(
                         recipe,
                         cross_check_limit=cross_check_limit,
                         ghsa_cache=ghsa_cache,
+                        pinned_only=pinned_only,
                     )
                 )
 
@@ -710,18 +769,7 @@ def _resolve_recipe_path(repo_root: Path, rel_path: str) -> Path:
     return resolved
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+_atomic_write_text = atomic_write_text
 
 
 def apply_watch_report(
@@ -731,8 +779,12 @@ def apply_watch_report(
 ) -> list[Path]:
     """Atomically apply validated WatchReport updates to recipe YAML files.
 
-    Checks all history_rewritten flags and validates every modified recipe in memory
-    via Pydantic BEFORE writing any file to disk.
+    Enforces:
+      - Zero history rewrites across the entire batch before any file write.
+      - Strict identity/staleness verification (series, branch, current_version/commit).
+      - Monotonic version progression for MySQL (no accidental downgrades).
+      - Collision-free immutable tags (increments revision on same-day second upstream PHP commit
+        instead of resetting revision to 1).
     """
     if apt_snapshot is not None and not SNAPSHOT_RE.match(apt_snapshot):
         raise ValueError(f"Invalid --apt-snapshot value: {apt_snapshot!r}")
@@ -755,7 +807,34 @@ def apply_watch_report(
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict) or raw.get("product_type") != "mysql":
             raise ValueError(f"Expected mysql recipe at {m.recipe_path}")
-        raw["revision"] = 1
+        current_recipe = RECIPE_ADAPTER.validate_python(raw)
+        if not isinstance(current_recipe, MysqlRecipe):
+            raise ValueError(f"Expected MysqlRecipe at {m.recipe_path}")
+        if current_recipe.series != m.series:
+            raise ValueError(
+                f"Watch report series mismatch for {m.recipe_path}: "
+                f"report={m.series!r} != recipe={current_recipe.series!r}"
+            )
+        if current_recipe.upstream.package_version != m.current_version:
+            raise ValueError(
+                f"Stale watch report for {m.recipe_path}: "
+                f"report current_version={m.current_version!r} != recipe={current_recipe.upstream.package_version!r}"
+            )
+        if compare_deb_versions(m.latest_version, current_recipe.upstream.package_version) <= 0:
+            raise ValueError(
+                f"Refusing non-forward MySQL update for {m.recipe_path}: "
+                f"{current_recipe.upstream.package_version!r} -> {m.latest_version!r}"
+            )
+
+        new_rev = 1
+        new_imm = format_mysql_immutable_tag(m.latest_version, new_rev)
+        if new_imm == current_recipe.tags.immutable:
+            new_rev = current_recipe.revision + 1
+            new_imm = format_mysql_immutable_tag(m.latest_version, new_rev)
+        if new_imm == current_recipe.tags.immutable:
+            raise RuntimeError(f"Immutable tag collision for {m.recipe_path}: {new_imm!r}")
+
+        raw["revision"] = new_rev
         if apt_snapshot:
             raw["base_image"]["apt_snapshot"] = apt_snapshot
         raw["upstream"]["package_version"] = m.latest_version
@@ -764,7 +843,7 @@ def apply_watch_report(
         raw["upstream"]["source_files"] = [sf.model_dump() for sf in m.source_files]
         raw["upstream"]["security_patches"] = m.security_patches
         raw["upstream"]["post_eol_cve_count"] = len(m.post_eol_cves)
-        raw["tags"]["immutable"] = format_mysql_immutable_tag(m.latest_version, 1)
+        raw["tags"]["immutable"] = new_imm
 
         validated = RECIPE_ADAPTER.validate_python(raw)
         if validated.series != path.stem:
@@ -778,7 +857,35 @@ def apply_watch_report(
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict) or raw.get("product_type") != "runtime-php":
             raise ValueError(f"Expected runtime-php recipe at {p.recipe_path}")
-        raw["revision"] = 1
+        current_recipe = RECIPE_ADAPTER.validate_python(raw)
+        if not isinstance(current_recipe, RuntimePhpRecipe):
+            raise ValueError(f"Expected RuntimePhpRecipe at {p.recipe_path}")
+        if current_recipe.series != p.series or current_recipe.upstream.branch != p.branch:
+            raise ValueError(
+                f"Watch report identity mismatch for {p.recipe_path}: "
+                f"report=({p.series!r}, {p.branch!r}) != recipe=({current_recipe.series!r}, {current_recipe.upstream.branch!r})"
+            )
+        if current_recipe.upstream.commit != p.current_commit:
+            raise ValueError(
+                f"Stale watch report for {p.recipe_path}: "
+                f"report current_commit={p.current_commit!r} != recipe={current_recipe.upstream.commit!r}"
+            )
+        if p.latest_commit == current_recipe.upstream.commit:
+            raise ValueError(f"Refusing no-op commit update for {p.recipe_path}: {p.latest_commit!r}")
+
+        # Avoid immutable tag collision when a second upstream commit lands on the same UTC date
+        if p.patch_level == current_recipe.upstream.patch_level:
+            new_rev = current_recipe.revision + 1
+        else:
+            new_rev = 1
+        base_ver = current_recipe.upstream.upstream_base_version
+        new_imm_template = format_runtime_immutable_template(base_ver, p.patch_level, new_rev)
+        if new_imm_template == current_recipe.tags.immutable_template:
+            raise RuntimeError(
+                f"Immutable tag template collision for {p.recipe_path}: {new_imm_template!r}"
+            )
+
+        raw["revision"] = new_rev
         if apt_snapshot:
             raw["base_image"]["apt_snapshot"] = apt_snapshot
         raw["upstream"]["commit"] = p.latest_commit
@@ -786,10 +893,7 @@ def apply_watch_report(
         raw["upstream"]["patch_level"] = p.patch_level
         raw["upstream"]["backported_ghsa_count"] = len(p.ghsa_ids)
         raw["upstream"]["backported_cve_count"] = len(p.cve_ids)
-        base_ver = str(raw["upstream"]["upstream_base_version"])
-        raw["tags"]["immutable_template"] = format_runtime_immutable_template(
-            base_ver, p.patch_level, 1
-        )
+        raw["tags"]["immutable_template"] = new_imm_template
 
         validated = RECIPE_ADAPTER.validate_python(raw)
         if validated.series != path.stem:
@@ -833,20 +937,28 @@ def _fetch_dockerhub_digest(client: httpx.Client, repository: str, tag: str) -> 
     return digest
 
 
-def _resolve_verified_snapshot(client: httpx.Client, product_type: str, fallback: str) -> str:
-    # Step back 2 hours and round to the hour so both snapshot.ubuntu.com and snapshot.debian.org have synced
+def _resolve_verified_snapshot(
+    client: httpx.Client, recipe: MysqlRecipe | RuntimePhpRecipe
+) -> str:
+    """Propose a fresh UTC snapshot (now - 2h rounded down) verified via InRelease HEAD.
+
+    Intentionally advances apt_snapshot during weekly rebuild-base.yml runs so OS security fixes
+    (glibc, openssl, libxml2, etc.) are picked up even if the base container digest has not rotated.
+    """
     candidate = (datetime.now(timezone.utc) - timedelta(hours=2)).replace(
         minute=0, second=0, microsecond=0
     )
     ts = candidate.strftime("%Y%m%dT%H%M%SZ")
-    if product_type == "mysql":
-        probe = f"https://snapshot.ubuntu.com/ubuntu/{ts}/dists/noble/InRelease"
+    if isinstance(recipe, MysqlRecipe):
+        suite = recipe.upstream.series
+        probe = f"https://snapshot.ubuntu.com/ubuntu/{ts}/dists/{suite}/InRelease"
     else:
-        probe = f"https://snapshot.debian.org/archive/debian/{ts}/dists/bookworm/InRelease"
+        suite = recipe.base_image.tag.removesuffix("-slim")
+        probe = f"https://snapshot.debian.org/archive/debian/{ts}/dists/{suite}/InRelease"
     r = client.head(probe, follow_redirects=True)
     if r.status_code == 200:
         return ts
-    return fallback
+    return recipe.base_image.apt_snapshot
 
 
 def run_check_base(repo_root: Path) -> BaseWatchReport:
@@ -858,9 +970,7 @@ def run_check_base(repo_root: Path) -> BaseWatchReport:
             latest_digest = _fetch_dockerhub_digest(
                 client, recipe.base_image.repository, recipe.base_image.tag
             )
-            proposed_snapshot = _resolve_verified_snapshot(
-                client, recipe.product_type, recipe.base_image.apt_snapshot
-            )
+            proposed_snapshot = _resolve_verified_snapshot(client, recipe)
             changed = (
                 latest_digest != recipe.base_image.digest
                 or proposed_snapshot != recipe.base_image.apt_snapshot
@@ -885,7 +995,7 @@ def run_check_base(repo_root: Path) -> BaseWatchReport:
 
 
 def apply_base_report(repo_root: Path, report: BaseWatchReport) -> list[Path]:
-    """Atomically apply validated BaseWatchReport updates after in-memory Pydantic verification."""
+    """Atomically apply validated BaseWatchReport updates after staleness & Pydantic checks."""
     staged: list[tuple[Path, str]] = []
     for item in report.updates:
         if not item.update_available:
@@ -895,6 +1005,18 @@ def apply_base_report(repo_root: Path, report: BaseWatchReport) -> list[Path]:
         if not isinstance(raw, dict):
             raise ValueError(f"Recipe file {item.recipe_path} must be a YAML mapping")
         current_recipe = RECIPE_ADAPTER.validate_python(raw)
+        if (
+            current_recipe.base_image.repository != item.repository
+            or current_recipe.base_image.tag != item.tag
+            or current_recipe.base_image.digest != item.current_digest
+            or current_recipe.base_image.apt_snapshot != item.current_snapshot
+        ):
+            raise ValueError(
+                f"Stale or mismatched BaseWatchReport for {item.recipe_path}: "
+                f"report expects ({item.repository}:{item.tag}@{item.current_digest}, snap={item.current_snapshot}) "
+                f"but recipe has ({current_recipe.base_image.repository}:{current_recipe.base_image.tag}@"
+                f"{current_recipe.base_image.digest}, snap={current_recipe.base_image.apt_snapshot})"
+            )
         new_rev = current_recipe.revision + 1
         raw["revision"] = new_rev
         raw["base_image"]["digest"] = item.latest_digest

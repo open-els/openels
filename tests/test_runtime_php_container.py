@@ -120,6 +120,7 @@ def test_g1_cleanliness_licenses_and_metadata(series: str, variant: str, php_ima
     test -f /usr/share/doc/openels/ZEND-LICENSE
     test -f /usr/share/doc/openels/UPSTREAM-NEWS
     test -f /usr/share/doc/openels/SOURCE-OFFER.txt
+    grep -q "This product includes PHP software" /usr/share/doc/openels/SOURCE-OFFER.txt
     test -f /usr/share/doc/openels/DOCKER-SCRIPTS-LICENSE.MIT
     test -f /usr/share/doc/openels/openels-metadata.json
     test -f /usr/src/php.tar.xz
@@ -193,7 +194,7 @@ RUN set -eux; \\
             "-c",
             r"""
             set -eu
-            libs="$(ldd /usr/local/bin/php /usr/local/lib/php/extensions/*/*.so 2>/dev/null | grep -E 'libssl|libcrypto' || true)"
+            libs="$(ldd /usr/local/bin/php /usr/local/bin/phpdbg /usr/local/lib/libphp*.so /usr/local/lib/php/extensions/*/*.so 2>/dev/null | grep -E 'libssl|libcrypto' || true)"
             echo "$libs"
             echo "$libs" | grep -q 'libssl.so.3'
             if echo "$libs" | grep -q 'libssl.so.1.1\|libcrypto.so.1.1'; then
@@ -230,7 +231,9 @@ RUN set -eux; \\
     $ec = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
     $ecSig = '';
     if (!openssl_sign('ec-payload', $ecSig, $ec, OPENSSL_ALGO_SHA256)) { exit(32); }
-    $ecPub = openssl_pkey_get_details($ec)['key'] ?? '';
+    $ecDetails = openssl_pkey_get_details($ec);
+    $ecPub = $ecDetails['key'] ?? '';
+    $ecHasRawD = isset($ecDetails['ec']['d']) && strlen((string)$ecDetails['ec']['d']) > 0;
     if ($ecPub === '' || openssl_verify('ec-payload', $ecSig, $ecPub, OPENSSL_ALGO_SHA256) !== 1) { exit(33); }
     $ch = curl_init('https://www.cloudflare.com/cdn-cgi/trace');
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15]);
@@ -240,12 +243,13 @@ RUN set -eux; \\
         fwrite(STDERR, "TLS check failed: code=$code body=$body\n");
         exit(4);
     }
-    echo json_encode(['openssl' => OPENSSL_VERSION_TEXT, 'status' => 'ok', 'cn' => $parsed['subject']['CN']]);
+    echo json_encode(['openssl' => OPENSSL_VERSION_TEXT, 'status' => 'ok', 'cn' => $parsed['subject']['CN'], 'ec_has_raw_d' => $ecHasRawD]);
     """
     res = run_cmd(["docker", "run", "--rm", child_tag, "php", "-r", php_test])
     data = json.loads(res.stdout)
     assert data["status"] == "ok"
     assert "OpenSSL 3." in data["openssl"]
+    assert data["ec_has_raw_d"] is True
 
 
 @pytest.mark.parametrize("series", SERIES_LIST)
@@ -315,6 +319,7 @@ def test_g2_apache_mpm_prefork_single_abi_and_live_http(
             "-c",
             r"""
             set -eu
+            test "$(stat -c '%a' /var/www/html)" = "755"
             apache2ctl -M 2>&1 | grep -q 'mpm_prefork'
             apache2ctl -M 2>&1 | grep -qE 'php7?_module'
             libs="$(ldd /usr/lib/apache2/modules/libphp*.so /usr/local/bin/php 2>/dev/null | grep -E 'libssl|libcrypto' || true)"
@@ -478,7 +483,7 @@ def test_g2_cross_container_pdo_tls13_to_mysql80(
     )
     data = json.loads(res.stdout.strip().splitlines()[-1])
     assert data["val"] == "tls-ok"
-    assert data["tls_ver"] in ("TLSv1.3", "TLSv1.2")
+    assert data["tls_ver"] == "TLSv1.3"
     assert data["cipher"] != ""
 
 
@@ -533,7 +538,8 @@ def test_g4_g5_trivy_zero_os_cve_custom_sbom_openvex_and_gpl_manifest(
     vex_out = tmp_path / f"php_{slug}.openvex.json"
     gpl_out = tmp_path / f"php_{slug}.gpl-source-manifest.json"
     inspected_id = run_cmd(["docker", "inspect", "-f", "{{.Id}}", img]).stdout.strip()
-    img_digest = inspected_id if re.match(r"^sha256:[0-9a-f]{64}$", inspected_id) else "sha256:" + "1" * 64
+    assert re.match(r"^sha256:[0-9a-f]{64}$", inspected_id), f"Invalid docker image Id: {inspected_id!r}"
+    img_digest = inspected_id
 
     run_cmd(
         [

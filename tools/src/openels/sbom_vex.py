@@ -1,14 +1,33 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from openels.models import DIGEST_RE, MysqlRecipe, RuntimePhpRecipe
+
+SPDX_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9.-]+")
+
+
+def _validate_variant_for_recipe(
+    recipe: MysqlRecipe | RuntimePhpRecipe, variant: str | None
+) -> str | None:
+    if variant is None:
+        return None
+    if variant not in recipe.variants:
+        raise ValueError(
+            f"Invalid --variant {variant!r} for {recipe.product_type} {recipe.series}; "
+            f"allowed variants: {list(recipe.variants)}"
+        )
+    return variant
+
+
+def _sanitize_spdx_id(raw: str) -> str:
+    return SPDX_ID_SAFE_RE.sub("-", raw)
 
 
 def _build_purl(base_type_and_name: str, version: str, qualifiers: dict[str, str] | None = None) -> str:
@@ -36,6 +55,7 @@ def merge_custom_spdx(
     """
     if not DIGEST_RE.match(image_digest):
         raise ValueError(f"image_digest must match sha256:<64hex>, got: {image_digest!r}")
+    variant = _validate_variant_for_recipe(recipe, variant)
 
     merged = json.loads(json.dumps(syft_spdx))
     packages: list[dict[str, Any]] = merged.setdefault("packages", [])
@@ -44,7 +64,9 @@ def merge_custom_spdx(
 
     if isinstance(recipe, RuntimePhpRecipe):
         variant_suffix = f"-{variant}" if variant else ""
-        spdx_id = f"SPDXRef-OpenELS-{recipe.image_repo}-{recipe.series.replace('.', '-')}{variant_suffix}"
+        spdx_id = _sanitize_spdx_id(
+            f"SPDXRef-OpenELS-{recipe.image_repo}-{recipe.series.replace('.', '-')}{variant_suffix}"
+        )
         purl = _build_purl(
             f"pkg:generic/{recipe.image_repo}",
             recipe.upstream.upstream_base_version,
@@ -135,6 +157,7 @@ def generate_openvex(
     """
     if not DIGEST_RE.match(image_digest):
         raise ValueError(f"image_digest must match sha256:<64hex>, got: {image_digest!r}")
+    variant = _validate_variant_for_recipe(recipe, variant)
 
     verified_fixed = verified_fixed_ids or set()
     not_affected = (not_affected_ids or set()) - verified_fixed
@@ -188,6 +211,8 @@ def generate_openvex(
                 ),
             }
         elif vid in not_affected:
+            # OpenVEX v0.2.0 permits impact_statement on not_affected without fabricating a specific
+            # justification code when upstream only declares a release-level 'not-affected' status.
             stmt = {
                 "vulnerability": {"name": vid},
                 "timestamp": now_iso,
@@ -198,7 +223,10 @@ def generate_openvex(
                     }
                 ],
                 "status": "not_affected",
-                "justification": "vulnerable_code_not_present",
+                "impact_statement": (
+                    f"Upstream security tracker ({recipe.upstream.provider}) explicitly marks "
+                    f"this series/package as not-affected ({upstream_ref}).{extra}"
+                ),
                 "status_notes": (
                     f"Verification tier: verified_upstream_advisory_cross_checked. "
                     f"Upstream advisory marks this series not-affected ({upstream_ref}).{extra}"
@@ -260,7 +288,7 @@ while IFS="$(printf '\t')" read -r bin pkg src sver bver; do
   gpl="0"
   if [ ! -f "$cfile" ]; then
     gpl="1"
-  elif grep -qiE 'GNU (Lesser |Library )?General Public License|\bL?GPL(-[0-9]|v[0-9]|\b)' "$cfile"; then
+  elif grep -qiE '(GNU )?(Lesser |Library |Affero )?General Public License|\b(A|L)?GPL([-v]?[0-9]|\b)' "$cfile"; then
     gpl="1"
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$bin" "$src" "$sver" "$bver" "$gpl"
@@ -326,12 +354,15 @@ def inspect_image_dpkg_packages(local_image_tag: str) -> list[InstalledDebPackag
     return parse_dpkg_inspection_tsv(proc.stdout)
 
 
-def _snapshot_pool_hint(recipe: MysqlRecipe | RuntimePhpRecipe, source_pkg: str) -> str:
+def _snapshot_pool_hints(recipe: MysqlRecipe | RuntimePhpRecipe, source_pkg: str) -> list[str]:
     prefix = source_pkg[:4] if source_pkg.startswith("lib") else source_pkg[:1]
     snap = recipe.base_image.apt_snapshot
     if isinstance(recipe, MysqlRecipe):
-        return f"https://snapshot.ubuntu.com/ubuntu/{snap}/pool/main/{prefix}/{source_pkg}/"
-    return f"https://snapshot.debian.org/archive/debian/{snap}/pool/main/{prefix}/{source_pkg}/"
+        return [f"https://snapshot.ubuntu.com/ubuntu/{snap}/pool/main/{prefix}/{source_pkg}/"]
+    return [
+        f"https://snapshot.debian.org/archive/debian/{snap}/pool/main/{prefix}/{source_pkg}/",
+        f"https://snapshot.debian.org/archive/debian-security/{snap}/pool/updates/main/{prefix}/{source_pkg}/",
+    ]
 
 
 def build_gpl_source_manifest(
@@ -358,15 +389,18 @@ def build_gpl_source_manifest(
         key = (pkg.source_package, pkg.source_version)
         grouped.setdefault(key, []).append(pkg.binary_package)
 
-    source_entries = [
-        {
-            "source_package": src_pkg,
-            "source_version": src_ver,
-            "binary_packages": sorted(set(bins)),
-            "snapshot_pool_url": _snapshot_pool_hint(recipe, src_pkg),
-        }
-        for (src_pkg, src_ver), bins in sorted(grouped.items())
-    ]
+    source_entries = []
+    for (src_pkg, src_ver), bins in sorted(grouped.items()):
+        urls = _snapshot_pool_hints(recipe, src_pkg)
+        source_entries.append(
+            {
+                "source_package": src_pkg,
+                "source_version": src_ver,
+                "binary_packages": sorted(set(bins)),
+                "snapshot_pool_url": urls[0],
+                "snapshot_pool_urls": urls,
+            }
+        )
 
     primary_sources: list[dict[str, str]] = []
     if isinstance(recipe, MysqlRecipe):

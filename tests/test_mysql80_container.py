@@ -70,6 +70,8 @@ def test_g1_image_cleanliness_and_licenses(mysql80_image: str) -> None:
     test -z "$(ls -A /var/lib/mysql)"
     test "$(stat -c '%a' /var/run/mysqld)" = "1777"
     test "$(stat -c '%a' /var/lib/mysql-files)" = "750"
+    test "$(stat -c '%a %u' /usr/local/bin/docker-entrypoint.sh)" = "755 0"
+    test "$(stat -c '%a %u' /etc/mysql/mysql.conf.d/99-openels-container.cnf)" = "644 0"
     test -f /usr/share/doc/openels/LICENSE.GPLv2
     test -f /usr/share/doc/openels/SOURCE-OFFER.txt
     grep -q "three (3) years" /usr/share/doc/openels/SOURCE-OFFER.txt
@@ -399,7 +401,8 @@ def test_g3_safety_guards_and_nonroot_user(
     assert p57.returncode != 0
     assert "OPENELS_ALLOW_LEGACY_UPGRADE" in (p57.stdout + p57.stderr)
 
-    # 1b. Positive opt-in path: OPENELS_ALLOW_LEGACY_UPGRADE=1 bypasses the 5.7 guard (proceeds to ownership/mysqld)
+    # 1b. Positive opt-in path: OPENELS_ALLOW_LEGACY_UPGRADE=1 bypasses the 5.7 guard
+    #     and proceeds to the ownership/mysqld stage
     p57_allow = run_cmd(
         [
             "docker",
@@ -413,7 +416,12 @@ def test_g3_safety_guards_and_nonroot_user(
         ],
         check=False,
     )
-    assert "Refusing to start automatically to protect your data" not in (p57_allow.stdout + p57_allow.stderr)
+    p57_out = p57_allow.stdout + p57_allow.stderr
+    assert "Refusing to start automatically to protect your data" not in p57_out
+    assert (
+        "OPENELS_CHOWN_EXISTING_DATADIR" in p57_out
+        or "Switching to dedicated user 'mysql'" in p57_out
+    )
 
     # 2. Refuse foreign UID 27 owned datadir (Oracle Linux default)
     vol27 = docker_cleanup.track_volume(docker_cleanup.unique("m8uid27"))
@@ -468,6 +476,101 @@ def test_g3_safety_guards_and_nonroot_user(
         ]
     ).stdout.strip()
     assert owner_uid == "999"
+
+    # 2d. Regression test (ZCode P2-1): mysql/ owned by 999 but datadir root owned by 27 must fail with guided error
+    vol_root27 = docker_cleanup.track_volume(docker_cleanup.unique("m8root27"))
+    run_cmd(["docker", "volume", "create", vol_root27])
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            "-v",
+            f"{vol_root27}:/var/lib/mysql",
+            mysql80_image,
+            "-c",
+            "mkdir -p /var/lib/mysql/mysql && touch /var/lib/mysql/mysql.ibd "
+            "&& chown -R 999:999 /var/lib/mysql/mysql /var/lib/mysql/mysql.ibd && chown 27:27 /var/lib/mysql",
+        ]
+    )
+    p_root27 = run_cmd(
+        ["docker", "run", "--rm", "-v", f"{vol_root27}:/var/lib/mysql", mysql80_image],
+        check=False,
+    )
+    assert p_root27.returncode != 0
+    assert "OPENELS_CHOWN_EXISTING_DATADIR" in (p_root27.stdout + p_root27.stderr)
+
+    # 2e. Regression test (ZCode P1-1): existing datadir (mysql/ owned by 999) with foreign UID 1000 files
+    #     in both datadir top-level and mounted /var/lib/mysql-files MUST NOT have those files chowned
+    vol_keep = docker_cleanup.track_volume(docker_cleanup.unique("m8keep"))
+    vol_files = docker_cleanup.track_volume(docker_cleanup.unique("m8files"))
+    c_keep_init = docker_cleanup.track_container(docker_cleanup.unique("m8keepinit"))
+    c_keep_run = docker_cleanup.track_container(docker_cleanup.unique("m8keeprun"))
+    run_cmd(["docker", "volume", "create", vol_keep])
+    run_cmd(["docker", "volume", "create", vol_files])
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            c_keep_init,
+            "-v",
+            f"{vol_keep}:/var/lib/mysql",
+            "-e",
+            "MYSQL_ALLOW_EMPTY_PASSWORD=1",
+            mysql80_image,
+        ]
+    )
+    _wait_mysql_ready(c_keep_init, "")
+    run_cmd(["docker", "stop", c_keep_init])
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            "-v",
+            f"{vol_keep}:/var/lib/mysql",
+            "-v",
+            f"{vol_files}:/var/lib/mysql-files",
+            mysql80_image,
+            "-c",
+            "touch /var/lib/mysql/foreign.txt /var/lib/mysql-files/export.csv "
+            "&& chown 1000:1000 /var/lib/mysql/foreign.txt /var/lib/mysql-files/export.csv",
+        ]
+    )
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            c_keep_run,
+            "-v",
+            f"{vol_keep}:/var/lib/mysql",
+            "-v",
+            f"{vol_files}:/var/lib/mysql-files",
+            mysql80_image,
+        ]
+    )
+    _wait_mysql_ready(c_keep_run, "")
+    foreign_uids = run_cmd(
+        [
+            "docker",
+            "exec",
+            c_keep_run,
+            "/bin/sh",
+            "-c",
+            "stat -c '%u' /var/lib/mysql/foreign.txt /var/lib/mysql-files/export.csv",
+        ]
+    ).stdout.strip().splitlines()
+    assert foreign_uids == ["1000", "1000"], (
+        f"Foreign-owned files were unexpectedly chowned without opt-in: {foreign_uids}"
+    )
 
     # 2c. Regression test (P1-3): relative log/pid path in conf.d must NEVER chown '/' or '/etc'
     rel_conf = tmp_path / "rel_conf.d"
@@ -576,7 +679,8 @@ def test_g4_g5_trivy_zero_cve_and_gpl_manifest(
     vex_out = tmp_path / "mysql.openvex.json"
     gpl_out = tmp_path / "mysql.gpl-source-manifest.json"
     inspected_id = run_cmd(["docker", "inspect", "-f", "{{.Id}}", mysql80_image]).stdout.strip()
-    img_digest = inspected_id if re.match(r"^sha256:[0-9a-f]{64}$", inspected_id) else "sha256:" + "0" * 64
+    assert re.match(r"^sha256:[0-9a-f]{64}$", inspected_id), f"Invalid docker image Id: {inspected_id!r}"
+    img_digest = inspected_id
 
     run_cmd(
         [

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import tempfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, Union
@@ -24,6 +26,7 @@ SAFE_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$")
 SAFE_PKG_VER_RE = re.compile(r"^[0-9][0-9A-Za-z.+:~-]{1,80}$")
+SAFE_SINGLE_LINE_TEXT_RE = re.compile(r'^[^\r\n"\\`]+$')
 UPSTREAM_BASE_VER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[A-Za-z0-9._-]{0,32})?$")
 GITHUB_REPO_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PATCH_REL_PATH_RE = re.compile(r"^\d+\.\d+/[A-Za-z0-9._+-]+\.patch$")
@@ -42,6 +45,37 @@ ALLOWED_UBUNTU_SOURCE_HOSTS = frozenset(
     }
 )
 ALLOWED_CHANGELOG_HOSTS = frozenset({"changelogs.ubuntu.com"})
+ALLOWED_BASE_IMAGE_REPOS = frozenset(
+    {
+        "docker.io/library/ubuntu",
+        "docker.io/library/debian",
+    }
+)
+
+
+def atomic_write_text(path: Path, content: str, mode: int = 0o644) -> None:
+    """Atomically write UTF-8 text via fsync + chmod + os.replace in the target directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _validate_single_line_text(v: str, field_name: str) -> str:
+    if not SAFE_SINGLE_LINE_TEXT_RE.match(v):
+        raise ValueError(
+            f"{field_name} must be single-line text without quotes, backslashes, or backticks: {v!r}"
+        )
+    return v
 
 
 def _validate_iso_timestamp(v: str, field_name: str) -> str:
@@ -73,6 +107,11 @@ class BaseImageSpec(StrictModel):
     def validate_repository(cls, v: str) -> str:
         if not BASE_IMAGE_REPO_RE.match(v) or ".." in v or "//" in v:
             raise ValueError(f"Invalid base_image.repository: {v!r}")
+        if v not in ALLOWED_BASE_IMAGE_REPOS:
+            raise ValueError(
+                f"base_image.repository {v!r} not in allowed official base image repos "
+                f"{sorted(ALLOWED_BASE_IMAGE_REPOS)}"
+            )
         return v
 
     @field_validator("tag")
@@ -143,12 +182,17 @@ class MysqlUpstreamSpec(StrictModel):
     component: str
     package_version: str
     upstream_base_version: str
-    eol_baseline_version: str = "8.0.46-0ubuntu0.24.04.2"
+    eol_baseline_version: str
     date_published: str
     changelog_url: str
     source_files: list[SourceFileRef] = Field(..., min_length=2)
     security_patches: list[str] = Field(default_factory=list)
     post_eol_cve_count: int = Field(..., ge=0)
+
+    @field_validator("provider", "maintenance_note")
+    @classmethod
+    def validate_free_text(cls, v: str) -> str:
+        return _validate_single_line_text(v, "upstream text field")
 
     @field_validator("source_name", "series")
     @classmethod
@@ -369,6 +413,11 @@ class RuntimePhpUpstreamSpec(StrictModel):
     openssl3_native: bool
     extra_patches: list[ExtraPatchRef] = Field(default_factory=list)
 
+    @field_validator("provider", "maintenance_note")
+    @classmethod
+    def validate_free_text(cls, v: str) -> str:
+        return _validate_single_line_text(v, "upstream text field")
+
     @field_validator("repository")
     @classmethod
     def validate_repo_url(cls, v: str) -> str:
@@ -451,6 +500,11 @@ class RuntimePhpLicensingSpec(StrictModel):
     php_group_written_permission_ref: WrittenPermissionEvidence | None = None
     written_offer_years: int = Field(..., ge=3)
 
+    @field_validator("helper_scripts_license")
+    @classmethod
+    def validate_helper_license(cls, v: str) -> str:
+        return _validate_single_line_text(v, "helper_scripts_license")
+
     @field_validator("helper_scripts_upstream")
     @classmethod
     def validate_helper_upstream(cls, v: str) -> str:
@@ -529,6 +583,11 @@ class RuntimePhpRecipe(StrictModel):
     def validate_php_license_clause4_and_tags(self) -> RuntimePhpRecipe:
         has_permission = self.licensing.php_group_written_permission_ref is not None
         if not has_permission:
+            if "php" in self.org.lower():
+                raise ValueError(
+                    "PHP License 3.01 Clause 4 violation (G5): without structured archived written permission "
+                    f"in licensing.php_group_written_permission_ref, org cannot contain 'php'; got {self.org!r}"
+                )
             repo_lower = self.image_repo.lower()
             is_foo_for_php = bool(re.match(r"^[a-z0-9][a-z0-9._-]*-for-php$", repo_lower))
             if "php" in repo_lower and not is_foo_for_php:

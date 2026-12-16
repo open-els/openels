@@ -4,6 +4,10 @@ This container image is distributed by the OpenELS Project (https://github.com/o
 and contains free software licensed under the GNU General Public License (GPL),
 GNU Lesser General Public License (LGPL), PHP License 3.01, and MIT/BSD licenses.
 
+PHP License 3.01 Clause 6 Acknowledgment:
+This product includes PHP software, freely available from
+<http://www.php.net/software/>.
+
 For at least three (3) years from the publication date of this image, OpenELS
 will provide to any third party a complete machine-readable copy of the
 corresponding source code, build scripts, and patches for all GPL/LGPL

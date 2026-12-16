@@ -8,8 +8,6 @@
 
 FROM {{ recipe.base_image.repository }}:{{ recipe.base_image.tag }}@{{ recipe.base_image.digest }}
 
-ARG DEBIAN_SNAPSHOT={{ recipe.base_image.apt_snapshot }}
-
 ENV PHPIZE_DEPS="\
     autoconf \
     dpkg-dev \
@@ -36,22 +34,20 @@ LABEL org.opencontainers.image.title="OpenELS for PHP {{ recipe.series }} ({{ va
       org.opencontainers.image.source="https://github.com/{{ recipe.org }}/openels" \
       org.opencontainers.image.version="{{ immutable_tag }}" \
       org.opencontainers.image.licenses="{{ recipe.licensing.primary_license }}" \
-      org.openels.licensing.scope="primary-runtime; full-image GPL/LGPL manifest at /usr/share/doc/openels/SOURCE-OFFER.txt" \
+      org.openels.licensing.scope="primary-runtime; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.repository="{{ recipe.upstream.repository }}" \
       org.openels.upstream.branch="{{ recipe.upstream.branch }}" \
       org.openels.upstream.commit="{{ recipe.upstream.commit }}" \
       org.openels.upstream.base-version="{{ recipe.upstream.upstream_base_version }}" \
       org.openels.upstream.patch-level="{{ recipe.upstream.patch_level }}" \
-      org.openels.upstream.snapshot="${DEBIAN_SNAPSHOT}"
+      org.openels.upstream.snapshot="{{ recipe.base_image.apt_snapshot }}"
 
 # 1. Pin Debian 12 snapshot & upgrade base OS to eliminate fixable OS CVEs
 RUN set -eux; \
-    if [ -n "${DEBIAN_SNAPSHOT}" ]; then \
-      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
-      printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm-updates main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s/ bookworm-security main\n' \
-        "${DEBIAN_SNAPSHOT}" "${DEBIAN_SNAPSHOT}" "${DEBIAN_SNAPSHOT}" > /etc/apt/sources.list.d/debian-snapshot.list; \
-      printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
-    fi; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm-updates main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s/ bookworm-security main\n' \
+      "{{ recipe.base_image.apt_snapshot }}" "{{ recipe.base_image.apt_snapshot }}" "{{ recipe.base_image.apt_snapshot }}" > /etc/apt/sources.list.d/debian-snapshot.list; \
+    printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \
@@ -75,12 +71,16 @@ RUN set -eux; \
     a2enmod mpm_prefork; \
     sed -ri 's/^export ([^=]+)=(.*)$/: ${\1:=\2}\nexport \1/' "$APACHE_ENVVARS"; \
     set +u; . "$APACHE_ENVVARS"; set -u; \
-    for dir in "$APACHE_LOCK_DIR" "$APACHE_RUN_DIR" "$APACHE_LOG_DIR" /var/www/html; do \
+    for dir in "$APACHE_LOCK_DIR" "$APACHE_RUN_DIR" "$APACHE_LOG_DIR"; do \
       rm -rf "$dir"; \
       mkdir -p "$dir"; \
       chown "$APACHE_RUN_USER:$APACHE_RUN_GROUP" "$dir"; \
       chmod 1777 "$dir"; \
     done; \
+    rm -rf /var/www/html; \
+    mkdir -p /var/www/html; \
+    chown "$APACHE_RUN_USER:$APACHE_RUN_GROUP" /var/www/html; \
+    chmod 0755 /var/www/html; \
     ln -sfT /dev/stderr "$APACHE_LOG_DIR/error.log"; \
     ln -sfT /dev/stdout "$APACHE_LOG_DIR/access.log"; \
     ln -sfT /dev/stdout "$APACHE_LOG_DIR/other_vhosts_access.log"; \
@@ -89,18 +89,19 @@ RUN set -eux; \
     a2enconf docker-php
 {% endif %}
 
-COPY common/scripts/docker-php-entrypoint /usr/local/bin/
-COPY common/scripts/docker-php-source /usr/local/bin/
-COPY common/scripts/docker-php-ext-configure /usr/local/bin/
-COPY common/scripts/docker-php-ext-install /usr/local/bin/
-COPY common/scripts/docker-php-ext-enable /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-entrypoint /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-source /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-ext-configure /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-ext-install /usr/local/bin/
+COPY --chmod=0755 common/scripts/docker-php-ext-enable /usr/local/bin/
 {% if variant == "apache" %}
-COPY common/scripts/apache2-foreground /usr/local/bin/
+COPY --chmod=0755 common/scripts/apache2-foreground /usr/local/bin/
 {% endif %}
-COPY common/scripts/LICENSE.MIT /usr/share/doc/openels/DOCKER-SCRIPTS-LICENSE.MIT
-COPY common/SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
+COPY --chmod=0644 common/scripts/LICENSE.MIT /usr/share/doc/openels/DOCKER-SCRIPTS-LICENSE.MIT
+COPY --chmod=0644 common/SOURCE-OFFER.txt /usr/share/doc/openels/SOURCE-OFFER.txt
 {% if recipe.upstream.extra_patches %}
-COPY common/patches/ /tmp/openels-patches/
+COPY --chmod=0644 common/patches/{{ recipe.series }}/ /tmp/openels-patches/{{ recipe.series }}/
+COPY --chmod=0644 common/patches/MANIFEST.json /tmp/openels-patches/MANIFEST.json
 {% endif %}
 
 # Build from exact pinned upstream commit and preserve PHPIZE_DEPS for drop-in docker-php-ext-install
