@@ -75,4 +75,5 @@ gh attestation verify "oci://ghcr.io/open-els/mysql-compat@sha256:<DIGEST>" \
 - `tools/` — Python (`uv`) automation CLI (`openels validate|render|watch|apply-watch|check-base|apply-base|sbom-vex|gpl-manifest|verify-source`)
 - `tests/` — 1:1 `pytest` compatibility, migration, ABI, and security test suite
 - `.github/workflows/` — Hardened watch, PR verify, atomic release, and weekly base rebuild workflows
-- `docs/` — Legal, licensing, and trademark compliance documentation (`docs/LEGAL_AND_COMPLIANCE.md`; architecture design in `OPENELS_ARCHITECTURE_AND_PHASE0_1_PLAN.md`)
+- `docs/` — Legal, licensing, trademark SSoT ([`docs/LEGAL_AND_COMPLIANCE.md`](docs/LEGAL_AND_COMPLIANCE.md)) and Phase 2–4 multi-stack ELS roadmap ([`docs/PHASE2_4_MULTI_ELS_PLAN.md`](docs/PHASE2_4_MULTI_ELS_PLAN.md))
+- `website/` — Static bilingual portal (`website/public/` EN & `/zh/`) + recipe-rendered `/api/v1/*.json` and `assets/openels-data.js` (zero backend runtime; Cloudflare Pages ready)
