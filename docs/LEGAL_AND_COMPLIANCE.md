@@ -1,7 +1,8 @@
 # OpenELS Legal, Licensing & Trademark Compliance Policy
 
-> Last updated: 2026-12-15  
-> Project organization: `https://github.com/open-els` | Portal: `https://openels.org`
+> Last updated: 2026-12-16  
+> Project organization: `https://github.com/open-els` | Portal: `https://openels.org`  
+> **Single Source of Truth (SSoT)**: This document is the authoritative governance policy for OpenELS naming, trademarks, licensing, and source-code archival across all phases (superseding the earlier Phase 0 draft L1 naming text in the internal Phase 0/1 baseline document). For the active Phase 2–4 product matrix and upstream lifecycle roadmap, see [`docs/PHASE2_4_MULTI_ELS_PLAN.md`](./PHASE2_4_MULTI_ELS_PLAN.md).
 
 ---
 
@@ -51,3 +52,27 @@ OpenELS fulfills GPLv2 §2(a) and §3 obligations through three mandatory releas
    - Every image embeds `/usr/share/doc/openels/SOURCE-OFFER.txt` containing the written offer valid for **at least 3 years** from the image release date. The verbatim canonical written offer texts embedded into production images are maintained as single sources of truth at:
      - MySQL Compat images: [`images/mysql/8.0/SOURCE-OFFER.txt`](../images/mysql/8.0/SOURCE-OFFER.txt)
      - OpenELS for PHP images: [`images/runtime-php/common/SOURCE-OFFER.txt`](../images/runtime-php/common/SOURCE-OFFER.txt)
+
+---
+
+## 5. Phase 2–4 Multi-Stack Licensing, RPM Copyleft SRPM Archival & PQC Policy
+
+All new stacks introduced under [`docs/PHASE2_4_MULTI_ELS_PLAN.md`](./PHASE2_4_MULTI_ELS_PLAN.md) inherit the non-affiliation disclaimer, 3-year written source offer, and automated Gate G5 validation:
+
+| Planned Stack | Primary License | Entrypoint Upstream & License | Required Image Repo & Trademark Boundary |
+| --- | --- | --- | --- |
+| **OpenELS for PHP 8.2** | `PHP-3.01` + `Zend` | `docker-library/php` (`MIT`) + `openels-guard.sh` (`Apache-2.0`) | `ghcr.io/open-els/els-for-php` (PHP-3.01 Clauses 4 & 6; identical to 7.4/8.0/8.1) |
+| **Nginx 1.24** | `BSD-2-Clause` | `nginxinc/docker-nginx` (`BSD-2-Clause`) + `openels-guard.sh` | `ghcr.io/open-els/nginx-compat` (no F5/NGINX endorsement or logo) |
+| **Redis 7.0 / 6.2** | `BSD-3-Clause` | `docker-library/redis` (`BSD-3-Clause`) + `openels-guard.sh` | `ghcr.io/open-els/redis-compat` (pre-SSPL/RSALv2/AGPLv3 BSD-3 series only; no Redis Ltd. endorsement) |
+| **PostgreSQL 13 / 12** | `PostgreSQL` | `docker-library/postgres` (`MIT`) + `openels-guard.sh` | `ghcr.io/open-els/postgres-compat` (no PGDG endorsement or logo) |
+| **Python 3.9** | `PSF-2.0` | `docker-library/python` (`MIT`) + `openels-guard.sh` | `ghcr.io/open-els/python-compat` (no PSF endorsement or logo) |
+| **MySQL 5.7** *(Percona public source)* | `GPL-2.0-only` | `docker-library/mysql` (`GPL-2.0-only`, GPLv2 §2(a) modified header) + `openels-guard.sh` | `ghcr.io/open-els/mysql-compat:5.7` (no Oracle/Percona endorsement or logo; full source + Boost 1.59 archive) |
+
+### 5.1 Full-Image RPM Copyleft SRPM Archival Obligation (`almalinux_rpm`)
+- Even when an application binary carries a permissive license (`MIT`, `BSD`, `PSF-2.0`, `PostgreSQL`), the container rootfs distributes Copyleft (`GPL`/`LGPL`/`AGPL`) OS packages from AlmaLinux/Debian/Ubuntu.
+- Because AlmaLinux `repo.almalinux.org` supersedes intermediate errata NVRAs and `vault.almalinux.org` only freezes final minor snapshots, **every `almalinux_rpm` release must immutably archive 100% of installed Copyleft packages' exact `.src.rpm` files** (deduplicated by `base_image_digest`) with verified SHA-256 checksums, rather than relying on mutable upstream repository URLs.
+- Copyleft detection must parse RPM `%{LICENSE}` via a structured SPDX/Fedora license expression parser (never naive substring matching), and Gate G5 must assert that every Copyleft package listed in `gpl-source-manifest.json` maps to an archived SRPM SHA-256.
+
+### 5.2 Wave 3B `openssl-compat` Free-Source, Single-ABI & Non-PQC Disclosure Rule
+- If standalone transition images for OpenSSL 1.1.1 / 3.0 are built in Wave 3B, they may consume **only free public upstreams** (AlmaLinux 8 `baseos` `openssl-1.1.1k` SRPM through `2029-05-31`; Ubuntu 24.04 `noble/main` `openssl 3.0.13` through `2029-06`) — commercial paywalled feeds (including Freexian ELTS) are strictly prohibited.
+- `openssl-compat` is **forbidden as a shared base layer for other OpenELS stacks**; any prefixed `/opt/openels/openssl/<ver>` image must pass `ldd`/`readelf` Single-ABI verification and carry a prominent warning stating that OpenSSL 1.1.1 / 3.0 do **not** implement NIST PQC (`ML-KEM` / `ML-DSA`) and must not terminate long-confidentiality public TLS traffic (public edge termination must upgrade to OpenSSL 3.5 LTS or equivalent PQC-capable TLS stacks).
