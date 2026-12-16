@@ -15,11 +15,15 @@ entrypoint_log() {
 }
 
 if [ "$1" = "nginx" ] || [ "$1" = "nginx-debug" ]; then
-  if [ -d /docker-entrypoint.d ] && [ -n "$(find /docker-entrypoint.d/ -mindepth 1 -maxdepth 1 -type f -print -quit 2>/dev/null || true)" ]; then
+  # Use -follow uniformly so Kubernetes ConfigMap symlinks in /docker-entrypoint.d/ are discovered
+  scripts=""
+  if [ -d /docker-entrypoint.d ]; then
+    scripts="$(find "/docker-entrypoint.d/" -follow -mindepth 1 -type f -print 2>/dev/null | sort -V || true)"
+  fi
+  if [ -n "$scripts" ]; then
     entrypoint_log "$0: /docker-entrypoint.d/ is not empty, will attempt to perform configuration"
     entrypoint_log "$0: Looking for shell scripts in /docker-entrypoint.d/"
     # Iterate via heredoc (no pipeline subshell) so *.envsh exports persist to subsequent scripts and exec "$@"
-    scripts="$(find "/docker-entrypoint.d/" -follow -type f -print | sort -V)"
     while IFS= read -r f; do
       [ -n "$f" ] || continue
       case "$f" in

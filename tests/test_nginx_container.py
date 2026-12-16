@@ -64,6 +64,8 @@ def test_g1_image_cleanliness_uid101_licenses_and_pqc_label(nginx124_image: str)
     test -f /usr/share/doc/openels/LICENSE.NGINX
     test -f /usr/share/doc/openels/DOCKER-NGINX-LICENSE
     test -f /usr/share/doc/openels/SOURCE-OFFER.txt
+    test "$NGINX_VERSION" = "1.24.0"
+    test -n "$OPENELS_PACKAGE_VERSION"
     grep -q "three (3) years" /usr/share/doc/openels/SOURCE-OFFER.txt
     nginx -v 2>&1
     """
@@ -219,6 +221,51 @@ def test_g2_tls13_openssl3_and_nonroot_uid101(
     if not tls_ok:
         logs = run_cmd(["docker", "logs", c_name], check=False)
         pytest.fail(f"TLS 1.3 handshake failed under non-root UID 101.\nSTDOUT:\n{logs.stdout}\nSTDERR:\n{logs.stderr}")
+
+
+def test_g3_symlink_entrypoint_configmap_and_envsubst_symlink_refusal(
+    nginx124_image: str, tmp_path: Path
+) -> None:
+    # 1. Symlink-only /docker-entrypoint.d (simulating Kubernetes ConfigMap mount) must be discovered & executed
+    script_src = tmp_path / "target.envsh"
+    script_src.write_text("#!/bin/sh\nexport OPENELS_CM_SYMLINK=configmap-ok\n", encoding="utf-8")
+    script_src.chmod(0o755)
+    res = run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{script_src}:/cm/target.envsh:ro",
+            "--entrypoint",
+            "/bin/sh",
+            nginx124_image,
+            "-c",
+            "rm -rf /docker-entrypoint.d/* && ln -s /cm/target.envsh /docker-entrypoint.d/05-cm.envsh && "
+            "/docker-entrypoint.sh nginx -T >/dev/null 2>&1 && "
+            "sh -c 'exec /docker-entrypoint.sh nginx -v' 2>&1",
+        ]
+    )
+    assert "Sourcing /docker-entrypoint.d/05-cm.envsh" in (res.stdout + res.stderr)
+
+    # 2. 20-envsubst-on-templates.sh must refuse pre-existing symlink output target (fail-closed)
+    blocked = run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            nginx124_image,
+            "-c",
+            "mkdir -p /etc/nginx/templates && printf 'server { listen 8089; }\n' > /etc/nginx/templates/evil.conf.template && "
+            "ln -s /tmp/should-not-overwrite /etc/nginx/conf.d/evil.conf && "
+            "/docker-entrypoint.d/20-envsubst-on-templates.sh",
+        ],
+        check=False,
+    )
+    assert blocked.returncode != 0
+    assert "refusing symlink output target" in (blocked.stdout + blocked.stderr)
 
 
 def test_g5_trivy_and_syft_supply_chain(nginx124_image: str, tmp_path: Path) -> None:

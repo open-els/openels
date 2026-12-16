@@ -7,7 +7,8 @@
 
 FROM {{ recipe.base_image.repository }}:{{ recipe.base_image.tag }}@{{ recipe.base_image.digest }}
 
-ENV REDIS_VERSION="{{ recipe.upstream.package_version }}"
+ENV REDIS_VERSION="{{ recipe.upstream.upstream_base_version }}" \
+    OPENELS_PACKAGE_VERSION="{{ recipe.upstream.package_version }}"
 
 LABEL org.opencontainers.image.title="OpenELS Redis {{ recipe.series }} Compat" \
       org.opencontainers.image.description="Independent community container image packaging Debian 12 LTS security-maintained BSD-3-Clause redis {{ recipe.series }}. Not affiliated with or endorsed by Redis Ltd. or the Debian Project." \

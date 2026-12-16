@@ -63,10 +63,11 @@ jobs:
 
       - name: ShellCheck container entrypoints and scripts
         run: |
+          set -eu
           shellcheck -S info images/common/openels-guard.sh
-          shellcheck -S info images/mysql/8.0/docker-entrypoint.sh
-          shellcheck -S info images/nginx/1.24/docker-entrypoint.sh images/nginx/1.24/entrypoint.d/*.sh
-          shellcheck -S info images/redis/7.0/docker-entrypoint.sh
+          find images/mysql images/nginx images/redis -type f \
+            \( -name 'docker-entrypoint.sh' -o -path '*/entrypoint.d/*.sh' \) -print0 \
+            | xargs -0 shellcheck -S info
           shellcheck -S warning -e SC1090,SC2038 \
             images/runtime-php/common/scripts/docker-php-entrypoint \
             images/runtime-php/common/scripts/docker-php-source \

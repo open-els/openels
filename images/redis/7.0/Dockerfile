@@ -7,7 +7,8 @@
 
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
-ENV REDIS_VERSION="5:7.0.15-1~deb12u10"
+ENV REDIS_VERSION="7.0.15" \
+    OPENELS_PACKAGE_VERSION="5:7.0.15-1~deb12u10"
 
 LABEL org.opencontainers.image.title="OpenELS Redis 7.0 Compat" \
       org.opencontainers.image.description="Independent community container image packaging Debian 12 LTS security-maintained BSD-3-Clause redis 7.0. Not affiliated with or endorsed by Redis Ltd. or the Debian Project." \

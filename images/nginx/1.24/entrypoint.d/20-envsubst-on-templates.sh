@@ -25,14 +25,25 @@ auto_envsubst() {
   fi
 
   defined_envs="$(awk -v filter="$filter" 'END { for (name in ENVIRON) { if (filter == "" || name ~ filter) printf "${%s} ", name } }' < /dev/null)"
-  find "$template_dir" -follow -type f -name "*$suffix" -print | while read -r template; do
+  templates="$(find "$template_dir" -follow -type f -name "*$suffix" -print)"
+  while IFS= read -r template; do
+    [ -n "$template" ] || continue
     relative_path="${template#"$template_dir"/}"
     output_path="$output_dir/${relative_path%"$suffix"}"
     subdir="$(dirname "$relative_path")"
     mkdir -p "$output_dir/$subdir"
+    if [ -L "$output_path" ]; then
+      entrypoint_log "$ME: ERROR: refusing symlink output target $output_path"
+      exit 1
+    fi
     entrypoint_log "$ME: Running envsubst on $template to $output_path"
-    envsubst "$defined_envs" < "$template" > "$output_path"
-  done
+    tmp_out="$(mktemp "$output_dir/$subdir/.openels-envsubst.XXXXXX")"
+    envsubst "$defined_envs" < "$template" > "$tmp_out"
+    chmod 0644 "$tmp_out"
+    mv -f "$tmp_out" "$output_path"
+  done <<EOF
+$templates
+EOF
 }
 
 auto_envsubst

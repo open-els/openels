@@ -36,6 +36,7 @@ from openels.sbom_vex import (
 )
 from openels.verify_source import (
     _assert_allowed_response_url,
+    _request_with_safe_redirects,
     _safe_dest_path,
     parse_dsc_metadata,
     parse_dsc_sha256_checksums,
@@ -43,12 +44,15 @@ from openels.verify_source import (
     parse_sources_index_checksums,
 )
 from openels.watch import (
+    ALLOWED_UBUNTU_SECURITY_HOSTS,
     BaseImageUpdate,
     BaseWatchReport,
     DebianWatchResult,
     MysqlWatchResult,
     RuntimePhpWatchResult,
     WatchReport,
+    _dla_sort_key,
+    _get_with_retry,
     _parse_ubuntu_cve_release_status,
     _public_headers,
     apply_base_report,
@@ -201,7 +205,7 @@ def test_source_file_path_traversal_and_untrusted_host_blocked(tmp_path: Path) -
             filename="../../../etc/passwd",
             url="https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/mysql-8.0/8.0.46/passwd",
         )
-    with pytest.raises(ValidationError, match="allowed Ubuntu source hosts"):
+    with pytest.raises(ValidationError, match="allowed hosts"):
         SourceFileRef(
             filename="evil.dsc",
             url="https://evil.example.com/evil.dsc",
@@ -935,7 +939,7 @@ def test_stage2a_nginx_and_redis_rendered_dockerfiles_and_legal_gates(
     with pytest.raises(ValidationError, match="(?i)debian"):
         RECIPE_ADAPTER.validate_python(bad_red_base)
 
-    with pytest.raises(ValidationError, match="allowed Debian hosts"):
+    with pytest.raises(ValidationError, match="allowed hosts"):
         DebianSourceFileRef(
             filename="redis_7.0.15.orig.tar.gz",
             url="https://evil.example.com/redis_7.0.15.orig.tar.gz",
@@ -1072,27 +1076,38 @@ def test_stage2a_formatters_debian_parser_sbom_and_base_apply(
     assert len(updated_base) == 2
     ng_after = load_recipe(tmp_path / "recipes/nginx/1.24.yaml")
     rd_after = load_recipe(tmp_path / "recipes/redis/7.0.yaml")
-    assert isinstance(ng_after, NginxRecipe) and ng_after.tags.immutable == "1.24.0-2ubuntu7.23-r2"
-    assert isinstance(rd_after, RedisRecipe) and rd_after.tags.immutable == "7.0.15-deb12u10-r2"
+    assert isinstance(ng_after, NginxRecipe)
+    assert ng_after.revision == nginx_recipe.revision + 1
+    assert ng_after.tags.immutable == format_mysql_immutable_tag(
+        nginx_recipe.upstream.package_version, nginx_recipe.revision + 1
+    )
+    assert isinstance(rd_after, RedisRecipe)
+    assert rd_after.revision == redis_recipe.revision + 1
+    assert rd_after.tags.immutable == format_debian_immutable_tag(
+        redis_recipe.upstream.package_version, redis_recipe.revision + 1
+    )
     assert stat.S_IMODE((tmp_path / "recipes/redis/7.0.yaml").stat().st_mode) == 0o644
 
-    # Forward watch update for Redis
+    # Forward watch update for Redis (relative to current version)
+    next_redis_ver = f"{redis_recipe.upstream.package_version}9"
+    next_dsc = f"redis_{next_redis_ver.split(':', 1)[-1]}.dsc"
+    next_deb = f"redis_{next_redis_ver.split(':', 1)[-1]}.debian.tar.xz"
     rd_watch = WatchReport(
         checked_at="2026-12-16T01:00:00Z",
         redis=[
             DebianWatchResult(
                 recipe_path="recipes/redis/7.0.yaml",
-                series="7.0",
-                suite="bookworm-security",
+                series=redis_recipe.series,
+                suite=redis_recipe.upstream.suite,
                 component="main",
-                current_version="5:7.0.15-1~deb12u10",
-                latest_version="5:7.0.15-1~deb12u11",
-                evaluated_version="5:7.0.15-1~deb12u11",
+                current_version=redis_recipe.upstream.package_version,
+                latest_version=next_redis_ver,
+                evaluated_version=next_redis_ver,
                 update_available=True,
                 source_files=[
                     DebianSourceFileRef(
-                        filename="redis_7.0.15-1~deb12u11.dsc",
-                        url="https://snapshot.debian.org/archive/debian-security/20261216T000000Z/pool/updates/main/r/redis/redis_7.0.15-1~deb12u11.dsc",
+                        filename=next_dsc,
+                        url=f"https://snapshot.debian.org/archive/debian-security/20261216T000000Z/pool/updates/main/r/redis/{next_dsc}",
                         sha256="a" * 64,
                     ),
                     DebianSourceFileRef(
@@ -1101,8 +1116,8 @@ def test_stage2a_formatters_debian_parser_sbom_and_base_apply(
                         sha256="b" * 64,
                     ),
                     DebianSourceFileRef(
-                        filename="redis_7.0.15-1~deb12u11.debian.tar.xz",
-                        url="https://snapshot.debian.org/archive/debian-security/20261216T000000Z/pool/updates/main/r/redis/redis_7.0.15-1~deb12u11.debian.tar.xz",
+                        filename=next_deb,
+                        url=f"https://snapshot.debian.org/archive/debian-security/20261216T000000Z/pool/updates/main/r/redis/{next_deb}",
                         sha256="c" * 64,
                     ),
                 ],
@@ -1115,4 +1130,117 @@ def test_stage2a_formatters_debian_parser_sbom_and_base_apply(
     rd_w_after = load_recipe(tmp_path / "recipes/redis/7.0.yaml")
     assert isinstance(rd_w_after, RedisRecipe)
     assert rd_w_after.revision == 1
-    assert rd_w_after.tags.immutable == "7.0.15-deb12u11-r1"
+    assert rd_w_after.tags.immutable == format_debian_immutable_tag(next_redis_ver, 1)
+
+
+def test_pi_review_hardening_urls_hop_redirects_cross_series_dla_and_legal_docs(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    # 1. Port smuggling & userinfo blocked in URL models and response URL checks
+    with pytest.raises(ValidationError, match="port 443"):
+        SourceFileRef(
+            filename="nginx_1.24.0.orig.tar.gz",
+            url="https://launchpad.net:8443/ubuntu/nginx_1.24.0.orig.tar.gz",
+        )
+    with pytest.raises(ValidationError, match="userinfo"):
+        DebianSourceFileRef(
+            filename="redis_7.0.15.orig.tar.gz",
+            url="https://user:pass@snapshot.debian.org/redis_7.0.15.orig.tar.gz",
+            sha256="a" * 64,
+        )
+
+    # 2. Hop-by-hop redirect validation rejects intermediate untrusted host even if final host is allowed
+    def hop_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "launchpad.net":
+            return httpx.Response(302, headers={"location": "https://evil.example/bounce"})
+        raise AssertionError(f"Should never have requested intermediate untrusted host: {request.url}")
+
+    with httpx.Client(transport=httpx.MockTransport(hop_handler)) as c:
+        with pytest.raises(ValueError, match="not in allowed hosts"):
+            _request_with_safe_redirects(
+                c,
+                "HEAD",
+                "https://launchpad.net/ubuntu/file.dsc",
+                frozenset({"launchpad.net", "launchpadlibrarian.net"}),
+            )
+
+    # 3. _get_with_retry rejects cross-host redirect outside per-call allowlist
+    def watch_redir_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "ubuntu.com":
+            return httpx.Response(302, headers={"location": "https://169.254.169.254/latest/meta-data"})
+        raise AssertionError(f"SSRF hop must never be requested: {request.url}")
+
+    with httpx.Client(transport=httpx.MockTransport(watch_redir_handler)) as c:
+        with pytest.raises(ValueError, match="not in allowed hosts"):
+            _get_with_retry(
+                c,
+                "https://ubuntu.com/security/cves/CVE-2026-00001.json",
+                allowed_hosts=ALLOWED_UBUNTU_SECURITY_HOSTS,
+            )
+
+    # 4. Cross-series & codename/suite mismatch blocked by Pydantic validators
+    raw_nginx = yaml.safe_load((repo_root / "recipes/nginx/1.24.yaml").read_text(encoding="utf-8"))
+    bad_ng_series = copy.deepcopy(raw_nginx)
+    bad_ng_series["upstream"]["package_version"] = "1.26.0-1ubuntu1"
+    with pytest.raises(ValidationError, match="must belong to series"):
+        RECIPE_ADAPTER.validate_python(bad_ng_series)
+
+    bad_ng_tag = copy.deepcopy(raw_nginx)
+    bad_ng_tag["base_image"]["tag"] = "22.04"
+    with pytest.raises(ValidationError, match="conflicts with upstream.series"):
+        RECIPE_ADAPTER.validate_python(bad_ng_tag)
+
+    raw_redis = yaml.safe_load((repo_root / "recipes/redis/7.0.yaml").read_text(encoding="utf-8"))
+    bad_rd_series = copy.deepcopy(raw_redis)
+    bad_rd_series["upstream"]["package_version"] = "5:7.2.0-1~deb12u1"
+    with pytest.raises(ValidationError, match="must belong to series"):
+        RECIPE_ADAPTER.validate_python(bad_rd_series)
+
+    bad_rd_suite = copy.deepcopy(raw_redis)
+    bad_rd_suite["base_image"]["tag"] = "trixie-slim"
+    with pytest.raises(ValidationError, match="conflicts with upstream.suite"):
+        RECIPE_ADAPTER.validate_python(bad_rd_suite)
+
+    # 5. parse_debian_sources_stanza with series_prefix ignores cross-series stanzas
+    mixed_sources = (
+        "Package: redis\n"
+        "Version: 5:7.2.1-1~deb12u1\n"
+        "Directory: pool/updates/main/r/redis\n"
+        "Checksums-Sha256:\n"
+        f" {'9' * 64} 1234 redis_7.2.1-1~deb12u1.dsc\n\n"
+        "Package: redis\n"
+        "Version: 5:7.0.15-1~deb12u10\n"
+        "Directory: pool/updates/main/r/redis\n"
+        "Checksums-Sha256:\n"
+        f" {'2' * 64} 2345 redis_7.0.15-1~deb12u10.dsc\n"
+    )
+    filtered = parse_debian_sources_stanza(mixed_sources, "redis", series_prefix="7.0")
+    assert filtered is not None and filtered[0] == "5:7.0.15-1~deb12u10"
+
+    # 6. Numeric DLA sorting puts DLA-999-1 before DLA-4682-1
+    dlas = ["DLA-4682-1", "DLA-999-1", "DLA-4682-2", "DLA-1000-1"]
+    assert sorted(dlas, key=_dla_sort_key) == ["DLA-999-1", "DLA-1000-1", "DLA-4682-1", "DLA-4682-2"]
+
+    # 7. Duplicate recipe_path in WatchReport rejected before any file write
+    dup_item = DebianWatchResult(
+        recipe_path="recipes/redis/7.0.yaml",
+        series="7.0",
+        suite="bookworm-security",
+        component="main",
+        current_version="5:7.0.15-1~deb12u10",
+        latest_version="5:7.0.15-1~deb12u10",
+        evaluated_version="5:7.0.15-1~deb12u10",
+        update_available=False,
+    )
+    with pytest.raises(ValueError, match="Duplicate recipe_path"):
+        apply_watch_report(tmp_path, WatchReport(checked_at="2026-12-16T00:00:00Z", redis=[dup_item, dup_item]))
+
+    # 8. validate_repo_references enforces Nginx/Redis legal documents presence
+    (tmp_path / "images" / "common").mkdir(parents=True)
+    (tmp_path / "images" / "common" / "openels-guard.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    nginx_recipe = load_recipe(repo_root / "recipes/nginx/1.24.yaml")
+    redis_recipe = load_recipe(repo_root / "recipes/redis/7.0.yaml")
+    with pytest.raises(FileNotFoundError, match="Nginx legal document"):
+        validate_repo_references(tmp_path, nginx_recipe)
+    with pytest.raises(FileNotFoundError, match="Redis legal document"):
+        validate_repo_references(tmp_path, redis_recipe)

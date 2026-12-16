@@ -7,7 +7,8 @@
 
 FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
-ENV NGINX_VERSION="1.24.0-2ubuntu7.23"
+ENV NGINX_VERSION="1.24.0" \
+    OPENELS_PACKAGE_VERSION="1.24.0-2ubuntu7.23"
 
 LABEL org.opencontainers.image.title="OpenELS Nginx 1.24 Compat" \
       org.opencontainers.image.description="Independent community container image packaging Canonical Ubuntu 24.04 LTS security-maintained nginx 1.24. Not affiliated with or endorsed by F5, Inc., NGINX, or Canonical." \
@@ -34,6 +35,8 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates; \
     sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261215T120000Z/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261215T120000Z/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/20261215T120000Z/|g" /etc/apt/sources.list.d/ubuntu.sources; \
+    grep -q "snapshot.ubuntu.com/ubuntu/20261215T120000Z/" /etc/apt/sources.list.d/ubuntu.sources; \
+    if grep -qE '^URIs:[[:space:]]+https?://(archive|security|ports)\.ubuntu\.com/' /etc/apt/sources.list.d/ubuntu.sources; then echo "ERROR: unpinned Ubuntu archive URI remains" >&2; exit 1; fi; \
     printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \

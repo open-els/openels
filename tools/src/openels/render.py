@@ -248,7 +248,7 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                     "post_eol_cve_count": recipe.upstream.post_eol_cve_count,
                 },
                 "known_limitations": [
-                    "Built against Ubuntu 24.04 LTS OpenSSL 3.0.x (classical TLS 1.3 only; does not include NIST ML-KEM/ML-DSA post-quantum algorithms). For public edge TLS termination requiring hybrid post-quantum key exchange (X25519MLKEM768), terminate behind a PQC-capable OpenSSL 3.5+ proxy."
+                    f"Built against Ubuntu {recipe.base_image.tag} LTS OpenSSL 3.0.x (classical TLS 1.3 only; does not include NIST ML-KEM/ML-DSA post-quantum algorithms). For public edge TLS termination requiring hybrid post-quantum key exchange (X25519MLKEM768), terminate behind a PQC-capable OpenSSL 3.5+ proxy."
                 ],
                 "licensing": recipe.licensing.model_dump(),
                 "disclaimer": (
@@ -309,12 +309,12 @@ def compute_rendered_artifacts(repo_root: Path) -> list[RenderedArtifact]:
                     "recent_dlas": recipe.upstream.recent_dlas,
                 },
                 "known_limitations": [
-                    "Debian 12 LTS is community best-effort maintenance (~230 packages through 2028-06) monitored continuously against debian-security-support; not equivalent to commercial vendor SLA. For a 2032-05 enterprise LTS horizon, see planned Stage 2B Redis 6.2 (AlmaLinux 9 Full-Life) or Valkey."
+                    f"{recipe.upstream.provider} provides community {recipe.upstream.lts_support_tier} maintenance through {recipe.upstream.support_until}, monitored against debian-security-support; not equivalent to commercial vendor SLA. For a longer enterprise LTS horizon, consider AlmaLinux 9 Full-Life (2032-05) or Valkey."
                 ],
                 "licensing": recipe.licensing.model_dump(),
                 "disclaimer": (
-                    "Independent community build of BSD-3-Clause Redis 7.0; not affiliated with "
-                    "or endorsed by Redis Ltd. or the Debian Project."
+                    f"Independent community build of {recipe.licensing.primary_license} Redis {recipe.series}; "
+                    "not affiliated with or endorsed by Redis Ltd. or the Debian Project."
                 ),
             }
             api_path = _assert_inside_repo(

@@ -315,6 +315,8 @@ def _cmd_verify_source(args: argparse.Namespace) -> int:
             recipe=recipe,
             out_dir=Path(args.out_dir) if args.out_dir else None,
             download=args.download,
+            debian_keyring=Path(args.debian_keyring) if args.debian_keyring else None,
+            require_gpg=args.require_gpg,
         )
     else:
         print(f"Skipping Debian/Ubuntu .dsc archive check for {recipe.product_type} (git-pinned upstream).")
@@ -362,7 +364,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply_w = sub.add_parser("apply-watch", help="Apply a validated WatchReport JSON to recipes.")
     p_apply_w.add_argument("--repo-root", default=".", help="Path to OpenELS repository root.")
     p_apply_w.add_argument("--report", required=True, help="Path to WatchReport JSON.")
-    p_apply_w.add_argument("--apt-snapshot", help="Optional new UTC apt snapshot timestamp.")
+    p_apply_w.add_argument(
+        "--apt-snapshot",
+        help="Optional new UTC apt snapshot timestamp (YYYYMMDDTHHMMSSZ) or 'auto' to resolve fresh snapshot.",
+    )
     p_apply_w.set_defaults(func=_cmd_apply_watch)
 
     p_cb = sub.add_parser("check-base", help="Check latest base image digests and APT snapshots.")
@@ -402,10 +407,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_vs.add_argument("--out-dir", default=None)
     p_vs.add_argument("--download", action="store_true")
     p_vs.add_argument("--ubuntu-keyring", default=None)
+    p_vs.add_argument("--debian-keyring", default=None)
     p_vs.add_argument(
         "--require-gpg",
         action="store_true",
-        help="Fail if Ubuntu archive keyring is missing when verifying InRelease chain.",
+        help="Fail if archive keyring is missing when verifying Debian/Ubuntu InRelease chain.",
     )
     p_vs.set_defaults(func=_cmd_verify_source)
 

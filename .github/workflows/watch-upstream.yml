@@ -80,7 +80,7 @@ jobs:
       - name: Apply validated report, re-render Dockerfiles & validate
         run: |
           uv sync --project tools --frozen
-          uv run --project tools openels apply-watch --repo-root . --report watch-report.json
+          uv run --project tools openels apply-watch --repo-root . --report watch-report.json --apt-snapshot auto
           uv run --project tools openels validate --repo-root .
           uv run --project tools openels render --repo-root . --check
           rm -f watch-report.json

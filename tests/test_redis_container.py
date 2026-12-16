@@ -56,6 +56,8 @@ def test_g1_image_cleanliness_uid999_setpriv_bsd3_and_lts_label(redis70_image: s
     test -x /usr/local/bin/docker-entrypoint.sh
     test -f /usr/share/doc/openels/LICENSE.REDIS-BSD3
     test -f /usr/share/doc/openels/SOURCE-OFFER.txt
+    test "$REDIS_VERSION" = "7.0.15"
+    test -n "$OPENELS_PACKAGE_VERSION"
     grep -q "three (3) years" /usr/share/doc/openels/SOURCE-OFFER.txt
     redis-server --version
     """
@@ -198,6 +200,89 @@ def test_g3_foreign_owned_data_volume_refusal_and_explicit_override(
     _wait_redis_ready(c_ok)
     new_owner = run_cmd(["docker", "exec", c_ok, "stat", "-c", "%u:%g", "/data/sentinel.txt"]).stdout.strip()
     assert new_owner == "999:999"
+
+    # 3. Symlink as data directory (-w /bin or --dir symlink) must fail closed & NEVER chown target
+    sym_blocked = run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            redis70_image,
+            "-c",
+            "ln -s /usr/bin /tmp/symdir && docker-entrypoint.sh --dir /tmp/symdir",
+        ],
+        check=False,
+    )
+    assert sym_blocked.returncode != 0
+    assert "Refusing symbolic link as managed data directory" in (sym_blocked.stdout + sym_blocked.stderr)
+
+    # 4. Foreign-owned custom --dir must be blocked even when /data is owned by 999:999
+    custom_vol = docker_cleanup.track_volume(docker_cleanup.unique("r70custom"))
+    run_cmd(["docker", "volume", "create", custom_vol])
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            "-v",
+            f"{custom_vol}:/customdata",
+            redis70_image,
+            "-c",
+            "echo foreign > /customdata/keep.txt && chown -R 2345:2345 /customdata",
+        ]
+    )
+    custom_blocked = run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{custom_vol}:/customdata",
+            redis70_image,
+            "--dir",
+            "/customdata",
+        ],
+        check=False,
+    )
+    assert custom_blocked.returncode != 0
+    assert "Refusing blind recursive chown" in (custom_blocked.stdout + custom_blocked.stderr)
+
+    # 5. Symlink inside foreign-owned directory must be refused even when OPENELS_CHOWN_EXISTING_DATADIR=1
+    run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            "-v",
+            f"{custom_vol}:/customdata",
+            redis70_image,
+            "-c",
+            "ln -s /etc/passwd /customdata/evil-link",
+        ]
+    )
+    sym_inside = run_cmd(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-e",
+            "OPENELS_CHOWN_EXISTING_DATADIR=1",
+            "-v",
+            f"{custom_vol}:/customdata",
+            redis70_image,
+            "--dir",
+            "/customdata",
+        ],
+        check=False,
+    )
+    assert sym_inside.returncode != 0
+    assert "contains a symbolic link" in (sym_inside.stdout + sym_inside.stderr)
 
 
 def test_g3_custom_config_auth_and_nonroot_uid999(

@@ -7,7 +7,8 @@
 
 FROM {{ recipe.base_image.repository }}:{{ recipe.base_image.tag }}@{{ recipe.base_image.digest }}
 
-ENV NGINX_VERSION="{{ recipe.upstream.package_version }}"
+ENV NGINX_VERSION="{{ recipe.upstream.upstream_base_version }}" \
+    OPENELS_PACKAGE_VERSION="{{ recipe.upstream.package_version }}"
 
 LABEL org.opencontainers.image.title="OpenELS Nginx {{ recipe.series }} Compat" \
       org.opencontainers.image.description="Independent community container image packaging Canonical Ubuntu 24.04 LTS security-maintained nginx {{ recipe.series }}. Not affiliated with or endorsed by F5, Inc., NGINX, or Canonical." \
@@ -34,6 +35,8 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates; \
     sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/{{ recipe.base_image.apt_snapshot }}/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/{{ recipe.base_image.apt_snapshot }}/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/{{ recipe.base_image.apt_snapshot }}/|g" /etc/apt/sources.list.d/ubuntu.sources; \
+    grep -q "snapshot.ubuntu.com/ubuntu/{{ recipe.base_image.apt_snapshot }}/" /etc/apt/sources.list.d/ubuntu.sources; \
+    if grep -qE '^URIs:[[:space:]]+https?://(archive|security|ports)\.ubuntu\.com/' /etc/apt/sources.list.d/ubuntu.sources; then echo "ERROR: unpinned Ubuntu archive URI remains" >&2; exit 1; fi; \
     printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \

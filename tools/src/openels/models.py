@@ -61,6 +61,43 @@ ALLOWED_BASE_IMAGE_REPOS = frozenset(
         "docker.io/library/debian",
     }
 )
+UBUNTU_TAG_TO_CODENAME: dict[str, str] = {
+    "22.04": "jammy",
+    "24.04": "noble",
+    "26.04": "resolute",
+}
+DEBIAN_TAG_TO_CODENAME: dict[str, str] = {
+    "bookworm": "bookworm",
+    "bookworm-slim": "bookworm",
+    "trixie": "trixie",
+    "trixie-slim": "trixie",
+}
+
+
+def validate_strict_https_url(v: str, allowed_hosts: frozenset[str], field_name: str) -> str:
+    """Validate an HTTPS URL with strict host allowlist, no userinfo, and standard port 443 only."""
+    parsed = urlparse(v)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError(f"{field_name} must use https://, got: {v!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{field_name} must not contain userinfo credentials: {v!r}")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{field_name} has invalid port: {v!r}") from exc
+    if port not in (None, 443):
+        raise ValueError(f"{field_name} must use default HTTPS port 443, got port {port}: {v!r}")
+    if parsed.hostname not in allowed_hosts:
+        raise ValueError(
+            f"{field_name} host {parsed.hostname!r} not in allowed hosts {sorted(allowed_hosts)}"
+        )
+    return v
+
+
+def extract_deb_upstream_version(pkg_ver: str) -> str:
+    """Extract the upstream version segment from a Debian/Ubuntu package version string."""
+    no_epoch = pkg_ver.split(":", 1)[-1]
+    return no_epoch.rsplit("-", 1)[0] if "-" in no_epoch else no_epoch
 
 
 def atomic_write_text(path: Path, content: str, mode: int = 0o644) -> None:
@@ -162,15 +199,7 @@ class SourceFileRef(StrictModel):
     @field_validator("url")
     @classmethod
     def validate_https_and_host(cls, v: str) -> str:
-        parsed = urlparse(v)
-        if parsed.scheme != "https" or not parsed.hostname:
-            raise ValueError(f"source_files.url must use https://, got: {v!r}")
-        if parsed.hostname not in ALLOWED_UBUNTU_SOURCE_HOSTS:
-            raise ValueError(
-                f"source_files.url host {parsed.hostname!r} not in allowed Ubuntu source hosts "
-                f"{sorted(ALLOWED_UBUNTU_SOURCE_HOSTS)}"
-            )
-        return v
+        return validate_strict_https_url(v, ALLOWED_UBUNTU_SOURCE_HOSTS, "source_files.url")
 
     @model_validator(mode="after")
     def validate_filename_matches_url_basename(self) -> SourceFileRef:
@@ -249,12 +278,7 @@ class MysqlUpstreamSpec(StrictModel):
     @field_validator("changelog_url")
     @classmethod
     def validate_changelog_url(cls, v: str) -> str:
-        parsed = urlparse(v)
-        if parsed.scheme != "https" or parsed.hostname not in ALLOWED_CHANGELOG_HOSTS:
-            raise ValueError(
-                f"changelog_url must use https:// on {sorted(ALLOWED_CHANGELOG_HOSTS)}, got: {v!r}"
-            )
-        return v
+        return validate_strict_https_url(v, ALLOWED_CHANGELOG_HOSTS, "changelog_url")
 
     @field_validator("security_patches")
     @classmethod
@@ -367,6 +391,27 @@ class MysqlRecipe(StrictModel):
 
     @model_validator(mode="after")
     def validate_revision_tag_consistency(self) -> MysqlRecipe:
+        if self.base_image.repository != "docker.io/library/ubuntu":
+            raise ValueError(
+                f"MysqlRecipe requires Ubuntu base image, got: {self.base_image.repository!r}"
+            )
+        expected_codename = UBUNTU_TAG_TO_CODENAME.get(self.base_image.tag)
+        if expected_codename and self.upstream.series != expected_codename:
+            raise ValueError(
+                f"base_image.tag {self.base_image.tag!r} maps to Ubuntu {expected_codename!r}, "
+                f"which conflicts with upstream.series {self.upstream.series!r}"
+            )
+        if not self.upstream.upstream_base_version.startswith(f"{self.series}."):
+            raise ValueError(
+                f"upstream.upstream_base_version ({self.upstream.upstream_base_version!r}) "
+                f"must belong to series {self.series!r}"
+            )
+        pkg_up = extract_deb_upstream_version(self.upstream.package_version)
+        if not pkg_up.startswith(f"{self.series}."):
+            raise ValueError(
+                f"upstream.package_version ({self.upstream.package_version!r}) upstream segment "
+                f"{pkg_up!r} must belong to series {self.series!r}"
+            )
         expected_suffix = f"-r{self.revision}"
         if not self.tags.immutable.endswith(expected_suffix):
             raise ValueError(
@@ -709,6 +754,23 @@ class NginxRecipe(StrictModel):
             raise ValueError(
                 f"NginxRecipe requires Ubuntu base image, got: {self.base_image.repository!r}"
             )
+        expected_codename = UBUNTU_TAG_TO_CODENAME.get(self.base_image.tag)
+        if expected_codename and self.upstream.series != expected_codename:
+            raise ValueError(
+                f"base_image.tag {self.base_image.tag!r} maps to Ubuntu {expected_codename!r}, "
+                f"which conflicts with upstream.series {self.upstream.series!r}"
+            )
+        if not self.upstream.upstream_base_version.startswith(f"{self.series}."):
+            raise ValueError(
+                f"upstream.upstream_base_version ({self.upstream.upstream_base_version!r}) "
+                f"must belong to series {self.series!r}"
+            )
+        pkg_up = extract_deb_upstream_version(self.upstream.package_version)
+        if not pkg_up.startswith(f"{self.series}."):
+            raise ValueError(
+                f"upstream.package_version ({self.upstream.package_version!r}) upstream segment "
+                f"{pkg_up!r} must belong to series {self.series!r}"
+            )
         expected_suffix = f"-r{self.revision}"
         if not self.tags.immutable.endswith(expected_suffix):
             raise ValueError(
@@ -735,15 +797,7 @@ class DebianSourceFileRef(StrictModel):
     @field_validator("url")
     @classmethod
     def validate_https_and_host(cls, v: str) -> str:
-        parsed = urlparse(v)
-        if parsed.scheme != "https" or not parsed.hostname:
-            raise ValueError(f"Debian source_files.url must use https://, got: {v!r}")
-        if parsed.hostname not in ALLOWED_DEBIAN_SOURCE_HOSTS:
-            raise ValueError(
-                f"Debian source_files.url host {parsed.hostname!r} not in allowed Debian hosts "
-                f"{sorted(ALLOWED_DEBIAN_SOURCE_HOSTS)}"
-            )
-        return v
+        return validate_strict_https_url(v, ALLOWED_DEBIAN_SOURCE_HOSTS, "Debian source_files.url")
 
     @field_validator("sha256")
     @classmethod
@@ -819,12 +873,7 @@ class DebianAptUpstreamSpec(StrictModel):
     @field_validator("security_tracker_url")
     @classmethod
     def validate_tracker_url(cls, v: str) -> str:
-        parsed = urlparse(v)
-        if parsed.scheme != "https" or parsed.hostname not in ALLOWED_DEBIAN_TRACKER_HOSTS:
-            raise ValueError(
-                f"security_tracker_url must use https:// on {sorted(ALLOWED_DEBIAN_TRACKER_HOSTS)}, got: {v!r}"
-            )
-        return v
+        return validate_strict_https_url(v, ALLOWED_DEBIAN_TRACKER_HOSTS, "security_tracker_url")
 
     @field_validator("recent_dlas")
     @classmethod
@@ -921,6 +970,23 @@ class RedisRecipe(StrictModel):
             raise ValueError(
                 f"RedisRecipe (Stage 2A) requires Debian base image, got: {self.base_image.repository!r}"
             )
+        expected_codename = DEBIAN_TAG_TO_CODENAME.get(self.base_image.tag)
+        if expected_codename and not self.upstream.suite.startswith(f"{expected_codename}-"):
+            raise ValueError(
+                f"base_image.tag {self.base_image.tag!r} maps to Debian {expected_codename!r}, "
+                f"which conflicts with upstream.suite {self.upstream.suite!r}"
+            )
+        if not self.upstream.upstream_base_version.startswith(f"{self.series}."):
+            raise ValueError(
+                f"upstream.upstream_base_version ({self.upstream.upstream_base_version!r}) "
+                f"must belong to series {self.series!r}"
+            )
+        pkg_up = extract_deb_upstream_version(self.upstream.package_version)
+        if not pkg_up.startswith(f"{self.series}."):
+            raise ValueError(
+                f"upstream.package_version ({self.upstream.package_version!r}) upstream segment "
+                f"{pkg_up!r} must belong to series {self.series!r}"
+            )
         expected_suffix = f"-r{self.revision}"
         if not self.tags.immutable.endswith(expected_suffix):
             raise ValueError(
@@ -948,13 +1014,48 @@ def _sha256_file_local(path: Path) -> str:
 
 
 def validate_repo_references(repo_root: Path, recipe: Recipe) -> None:
-    """Verify repository-local file references (patch files, shared guard & PHP Clause 4 permissions)."""
+    """Verify repository-local file references (guard, legal notices, patches & PHP Clause 4)."""
     resolved_root = repo_root.resolve()
     if isinstance(recipe, (NginxRecipe, RedisRecipe)):
         guard_file = (resolved_root / "images" / "common" / "openels-guard.sh").resolve()
-        if not guard_file.is_file():
+        if not guard_file.is_file() or guard_file.stat().st_size == 0:
             raise FileNotFoundError(
                 f"Missing shared container guard library required by {recipe.product_type}: {guard_file}"
+            )
+    if isinstance(recipe, NginxRecipe):
+        nginx_dir = (resolved_root / "images" / "nginx" / recipe.series).resolve()
+        required_docs = (
+            nginx_dir / "SOURCE-OFFER.txt",
+            nginx_dir / "LICENSE.NGINX",
+            nginx_dir / "DOCKER-NGINX-LICENSE",
+        )
+        for doc in required_docs:
+            if not doc.is_file() or doc.stat().st_size == 0:
+                raise FileNotFoundError(f"Missing or empty Nginx legal document: {doc}")
+        offer_text = (nginx_dir / "SOURCE-OFFER.txt").read_text(encoding="utf-8")
+        if f"{recipe.licensing.written_offer_years}-Year Written Offer" not in offer_text:
+            raise ValueError(
+                f"{nginx_dir / 'SOURCE-OFFER.txt'} must document the "
+                f"{recipe.licensing.written_offer_years}-Year Written Offer"
+            )
+        if recipe.licensing.primary_license not in offer_text:
+            raise ValueError(
+                f"{nginx_dir / 'SOURCE-OFFER.txt'} must reference primary license "
+                f"{recipe.licensing.primary_license!r}"
+            )
+    if isinstance(recipe, RedisRecipe):
+        redis_dir = (resolved_root / "images" / "redis" / recipe.series).resolve()
+        offer_file = redis_dir / "SOURCE-OFFER.txt"
+        if not offer_file.is_file() or offer_file.stat().st_size == 0:
+            raise FileNotFoundError(f"Missing or empty Redis legal document: {offer_file}")
+        offer_text = offer_file.read_text(encoding="utf-8")
+        if f"{recipe.licensing.written_offer_years}-Year Written Offer" not in offer_text:
+            raise ValueError(
+                f"{offer_file} must document the {recipe.licensing.written_offer_years}-Year Written Offer"
+            )
+        if recipe.licensing.primary_license not in offer_text:
+            raise ValueError(
+                f"{offer_file} must reference primary license {recipe.licensing.primary_license!r}"
             )
     if isinstance(recipe, RuntimePhpRecipe):
         patches_root = (resolved_root / "images" / "runtime-php" / "common" / "patches").resolve()
