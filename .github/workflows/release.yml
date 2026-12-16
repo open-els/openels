@@ -46,7 +46,7 @@ jobs:
   plan:
     name: Validate Recipes & Compute Dynamic Release Matrix
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read
@@ -375,8 +375,22 @@ jobs:
         if: steps.plan.outputs.has_work == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STACK_INPUT: ${{ inputs.stack }}
         run: |
-          uv run --project tools openels watch --repo-root . --pinned --cross-check-limit 0 --output watch-snapshot.json
+          set -euo pipefail
+          case "${STACK_INPUT}" in
+            all) WATCH_TARGET="all" ;;
+            mysql-*) WATCH_TARGET="mysql" ;;
+            nginx-*) WATCH_TARGET="nginx" ;;
+            redis-*) WATCH_TARGET="redis" ;;
+            postgres-*) WATCH_TARGET="postgres" ;;
+            runtime-*) WATCH_TARGET="runtime-php" ;;
+            *)
+              echo "ERROR: Unsupported stack input for watch target mapping: ${STACK_INPUT}" >&2
+              exit 1
+              ;;
+          esac
+          uv run --project tools openels watch --repo-root . --target "${WATCH_TARGET}" --pinned --cross-check-limit 0 --output watch-snapshot.json
 
       - name: Upload shared upstream advisory snapshot
         if: steps.plan.outputs.has_work == 'true'
@@ -1563,7 +1577,7 @@ jobs:
   cleanup-candidates:
     name: Clean Up Temporary Candidate Tags
     needs: [plan, assemble-candidate, verify-amd64-candidate, verify-arm64-candidate, sign-and-attest, publish-assets]
-    if: always() && needs.plan.outputs.has_work == 'true'
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.has_work == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1586,6 +1600,19 @@ jobs:
           REPOS="$(echo "${SERIES_MATRIX_JSON}" | jq -er '.include[].repo' | sort -u)"
           for FULL_REPO in ${REPOS}; do
             PKG="${FULL_REPO##*/}"
+            # Only treat HTTP 404 (brand-new package never pushed before failure) as absent; fail closed on any other API error
+            PKG_ERR="$(mktemp)"
+            if ! gh api "/orgs/${ORG}/packages/container/${PKG}" >/dev/null 2>"${PKG_ERR}"; then
+              if grep -q 'HTTP 404' "${PKG_ERR}"; then
+                echo "GHCR package ${PKG} does not exist yet (HTTP 404); zero candidate tags to clean."
+                rm -f "${PKG_ERR}"
+                continue
+              fi
+              cat "${PKG_ERR}" >&2
+              rm -f "${PKG_ERR}"
+              exit 1
+            fi
+            rm -f "${PKG_ERR}"
             # Fail loudly if GHCR package listing API fails (no silent fallback to [])
             VERSIONS_JSON="$(gh api --paginate --slurp "/orgs/${ORG}/packages/container/${PKG}/versions?per_page=100" | jq -e 'add // []')"
             IDS="$(echo "${VERSIONS_JSON}" | jq -r --arg pfx "${PREFIX}" '
