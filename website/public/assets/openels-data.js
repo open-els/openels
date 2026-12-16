@@ -8,8 +8,8 @@ window.OPENELS_DATA = {
   "securityUrl": "https://github.com/open-els/openels/blob/main/SECURITY.md",
   "legalUrl": "https://github.com/open-els/openels/blob/main/docs/LEGAL_AND_COMPLIANCE.md",
   "roadmapUrl": "https://github.com/open-els/openels/blob/main/docs/PHASE2_4_MULTI_ELS_PLAN.md",
-  "snapshotDate": "20261215T120000Z",
-  "snapshotDateIso": "2026-12-15",
+  "snapshotDate": "20261216T110000Z",
+  "snapshotDateIso": "2026-12-16",
   "totalSeries": 7,
   "totalImmutableTags": 15,
   "oidcIssuer": "https://token.actions.githubusercontent.com",
@@ -70,27 +70,27 @@ window.OPENELS_DATA = {
         {
           "id": "fpm",
           "label": "fpm",
-          "immutableTag": "8.2.36-sec20261117-fpm-r1",
+          "immutableTag": "8.2.36-sec20261117-fpm-r2",
           "floatingTag": "8.2-fpm",
           "dockerfile": "images/runtime-php/8.2/fpm/Dockerfile"
         },
         {
           "id": "cli",
           "label": "cli",
-          "immutableTag": "8.2.36-sec20261117-cli-r1",
+          "immutableTag": "8.2.36-sec20261117-cli-r2",
           "floatingTag": "8.2-cli",
           "dockerfile": "images/runtime-php/8.2/cli/Dockerfile"
         },
         {
           "id": "apache",
           "label": "apache",
-          "immutableTag": "8.2.36-sec20261117-apache-r1",
+          "immutableTag": "8.2.36-sec20261117-apache-r2",
           "floatingTag": "8.2-apache",
           "dockerfile": "images/runtime-php/8.2/apache/Dockerfile"
         }
       ],
       "baseImage": "docker.io/library/debian:bookworm-slim",
-      "aptSnapshot": "20261215T120000Z",
+      "aptSnapshot": "20261216T110000Z",
       "upstreamProvider": "php/php-src (pre-EOL staging; transitions to remicollet/php-src-security post-2026-12-31)",
       "upstreamVersion": "8.2.36 + sec20261117",
       "baseVersion": "8.2.36",
@@ -124,27 +124,27 @@ window.OPENELS_DATA = {
         {
           "id": "fpm",
           "label": "fpm",
-          "immutableTag": "8.1.34-sec20261204-fpm-r2",
+          "immutableTag": "8.1.34-sec20261204-fpm-r3",
           "floatingTag": "8.1-fpm",
           "dockerfile": "images/runtime-php/8.1/fpm/Dockerfile"
         },
         {
           "id": "cli",
           "label": "cli",
-          "immutableTag": "8.1.34-sec20261204-cli-r2",
+          "immutableTag": "8.1.34-sec20261204-cli-r3",
           "floatingTag": "8.1-cli",
           "dockerfile": "images/runtime-php/8.1/cli/Dockerfile"
         },
         {
           "id": "apache",
           "label": "apache",
-          "immutableTag": "8.1.34-sec20261204-apache-r2",
+          "immutableTag": "8.1.34-sec20261204-apache-r3",
           "floatingTag": "8.1-apache",
           "dockerfile": "images/runtime-php/8.1/apache/Dockerfile"
         }
       ],
       "baseImage": "docker.io/library/debian:bookworm-slim",
-      "aptSnapshot": "20261214T120000Z",
+      "aptSnapshot": "20261216T110000Z",
       "upstreamProvider": "remicollet/php-src-security",
       "upstreamVersion": "8.1.34 + sec20261204",
       "baseVersion": "8.1.34",
@@ -178,27 +178,27 @@ window.OPENELS_DATA = {
         {
           "id": "fpm",
           "label": "fpm",
-          "immutableTag": "8.0.30-sec20261204-fpm-r1",
+          "immutableTag": "8.0.30-sec20261204-fpm-r2",
           "floatingTag": "8.0-fpm",
           "dockerfile": "images/runtime-php/8.0/fpm/Dockerfile"
         },
         {
           "id": "cli",
           "label": "cli",
-          "immutableTag": "8.0.30-sec20261204-cli-r1",
+          "immutableTag": "8.0.30-sec20261204-cli-r2",
           "floatingTag": "8.0-cli",
           "dockerfile": "images/runtime-php/8.0/cli/Dockerfile"
         },
         {
           "id": "apache",
           "label": "apache",
-          "immutableTag": "8.0.30-sec20261204-apache-r1",
+          "immutableTag": "8.0.30-sec20261204-apache-r2",
           "floatingTag": "8.0-apache",
           "dockerfile": "images/runtime-php/8.0/apache/Dockerfile"
         }
       ],
       "baseImage": "docker.io/library/debian:bookworm-slim",
-      "aptSnapshot": "20261214T120000Z",
+      "aptSnapshot": "20261216T110000Z",
       "upstreamProvider": "remicollet/php-src-security + 2 Debian Salsa patches",
       "upstreamVersion": "8.0.30 + sec20261204",
       "baseVersion": "8.0.30",
@@ -232,27 +232,27 @@ window.OPENELS_DATA = {
         {
           "id": "fpm",
           "label": "fpm",
-          "immutableTag": "7.4.33-sec20261204-fpm-r1",
+          "immutableTag": "7.4.33-sec20261204-fpm-r2",
           "floatingTag": "7.4-fpm",
           "dockerfile": "images/runtime-php/7.4/fpm/Dockerfile"
         },
         {
           "id": "cli",
           "label": "cli",
-          "immutableTag": "7.4.33-sec20261204-cli-r1",
+          "immutableTag": "7.4.33-sec20261204-cli-r2",
           "floatingTag": "7.4-cli",
           "dockerfile": "images/runtime-php/7.4/cli/Dockerfile"
         },
         {
           "id": "apache",
           "label": "apache",
-          "immutableTag": "7.4.33-sec20261204-apache-r1",
+          "immutableTag": "7.4.33-sec20261204-apache-r2",
           "floatingTag": "7.4-apache",
           "dockerfile": "images/runtime-php/7.4/apache/Dockerfile"
         }
       ],
       "baseImage": "docker.io/library/debian:bookworm-slim",
-      "aptSnapshot": "20261214T120000Z",
+      "aptSnapshot": "20261216T110000Z",
       "upstreamProvider": "remicollet/php-src-security + 2 Debian Salsa patches",
       "upstreamVersion": "7.4.33 + sec20261204",
       "baseVersion": "7.4.33",
@@ -323,14 +323,14 @@ window.OPENELS_DATA = {
         {
           "id": "standard",
           "label": "standard",
-          "immutableTag": "7.0.15-deb12u10-r1",
+          "immutableTag": "7.0.15-deb12u10-r2",
           "floatingTag": "7.0",
           "altFloatingTag": "7.0-bookworm",
           "dockerfile": "images/redis/7.0/Dockerfile"
         }
       ],
       "baseImage": "docker.io/library/debian:bookworm-slim",
-      "aptSnapshot": "20261215T120000Z",
+      "aptSnapshot": "20261216T110000Z",
       "upstreamProvider": "Debian 12 LTS (bookworm-security)",
       "upstreamVersion": "5:7.0.15-1~deb12u10",
       "baseVersion": "7.0.15",
@@ -389,7 +389,7 @@ window.OPENELS_DATA = {
             "series": "7.0",
             "repository": "ghcr.io/open-els/redis-compat",
             "immutable_tags": [
-              "7.0.15-deb12u10-r1"
+              "7.0.15-deb12u10-r2"
             ],
             "floating_tags": [
               "7.0",
@@ -403,9 +403,9 @@ window.OPENELS_DATA = {
             "series": "7.4",
             "repository": "ghcr.io/open-els/els-for-php",
             "immutable_tags": [
-              "7.4.33-sec20261204-cli-r1",
-              "7.4.33-sec20261204-fpm-r1",
-              "7.4.33-sec20261204-apache-r1"
+              "7.4.33-sec20261204-cli-r2",
+              "7.4.33-sec20261204-fpm-r2",
+              "7.4.33-sec20261204-apache-r2"
             ],
             "floating_tags": [
               "7.4-cli",
@@ -420,9 +420,9 @@ window.OPENELS_DATA = {
             "series": "8.0",
             "repository": "ghcr.io/open-els/els-for-php",
             "immutable_tags": [
-              "8.0.30-sec20261204-cli-r1",
-              "8.0.30-sec20261204-fpm-r1",
-              "8.0.30-sec20261204-apache-r1"
+              "8.0.30-sec20261204-cli-r2",
+              "8.0.30-sec20261204-fpm-r2",
+              "8.0.30-sec20261204-apache-r2"
             ],
             "floating_tags": [
               "8.0-cli",
@@ -437,9 +437,9 @@ window.OPENELS_DATA = {
             "series": "8.1",
             "repository": "ghcr.io/open-els/els-for-php",
             "immutable_tags": [
-              "8.1.34-sec20261204-cli-r2",
-              "8.1.34-sec20261204-fpm-r2",
-              "8.1.34-sec20261204-apache-r2"
+              "8.1.34-sec20261204-cli-r3",
+              "8.1.34-sec20261204-fpm-r3",
+              "8.1.34-sec20261204-apache-r3"
             ],
             "floating_tags": [
               "8.1-cli",
@@ -454,9 +454,9 @@ window.OPENELS_DATA = {
             "series": "8.2",
             "repository": "ghcr.io/open-els/els-for-php",
             "immutable_tags": [
-              "8.2.36-sec20261117-cli-r1",
-              "8.2.36-sec20261117-fpm-r1",
-              "8.2.36-sec20261117-apache-r1"
+              "8.2.36-sec20261117-cli-r2",
+              "8.2.36-sec20261117-fpm-r2",
+              "8.2.36-sec20261117-apache-r2"
             ],
             "floating_tags": [
               "8.2-cli",
@@ -544,19 +544,19 @@ window.OPENELS_DATA = {
         "variants": [
           {
             "variant": "cli",
-            "immutable_tag": "8.1.34-sec20261204-cli-r2",
+            "immutable_tag": "8.1.34-sec20261204-cli-r3",
             "floating_tag": "8.1-cli",
             "dockerfile": "images/runtime-php/8.1/cli/Dockerfile"
           },
           {
             "variant": "fpm",
-            "immutable_tag": "8.1.34-sec20261204-fpm-r2",
+            "immutable_tag": "8.1.34-sec20261204-fpm-r3",
             "floating_tag": "8.1-fpm",
             "dockerfile": "images/runtime-php/8.1/fpm/Dockerfile"
           },
           {
             "variant": "apache",
-            "immutable_tag": "8.1.34-sec20261204-apache-r2",
+            "immutable_tag": "8.1.34-sec20261204-apache-r3",
             "floating_tag": "8.1-apache",
             "dockerfile": "images/runtime-php/8.1/apache/Dockerfile"
           }
@@ -565,7 +565,7 @@ window.OPENELS_DATA = {
           "repository": "docker.io/library/debian",
           "tag": "bookworm-slim",
           "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
-          "apt_snapshot": "20261214T120000Z"
+          "apt_snapshot": "20261216T110000Z"
         },
         "upstream": {
           "provider": "remicollet/php-src-security",
@@ -610,19 +610,19 @@ window.OPENELS_DATA = {
         "variants": [
           {
             "variant": "cli",
-            "immutable_tag": "7.4.33-sec20261204-cli-r1",
+            "immutable_tag": "7.4.33-sec20261204-cli-r2",
             "floating_tag": "7.4-cli",
             "dockerfile": "images/runtime-php/7.4/cli/Dockerfile"
           },
           {
             "variant": "fpm",
-            "immutable_tag": "7.4.33-sec20261204-fpm-r1",
+            "immutable_tag": "7.4.33-sec20261204-fpm-r2",
             "floating_tag": "7.4-fpm",
             "dockerfile": "images/runtime-php/7.4/fpm/Dockerfile"
           },
           {
             "variant": "apache",
-            "immutable_tag": "7.4.33-sec20261204-apache-r1",
+            "immutable_tag": "7.4.33-sec20261204-apache-r2",
             "floating_tag": "7.4-apache",
             "dockerfile": "images/runtime-php/7.4/apache/Dockerfile"
           }
@@ -631,7 +631,7 @@ window.OPENELS_DATA = {
           "repository": "docker.io/library/debian",
           "tag": "bookworm-slim",
           "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
-          "apt_snapshot": "20261214T120000Z"
+          "apt_snapshot": "20261216T110000Z"
         },
         "upstream": {
           "provider": "remicollet/php-src-security",
@@ -745,7 +745,7 @@ window.OPENELS_DATA = {
           "linux/arm64"
         ],
         "tags": {
-          "immutable": "7.0.15-deb12u10-r1",
+          "immutable": "7.0.15-deb12u10-r2",
           "floating": [
             "7.0",
             "7.0-bookworm"
@@ -755,7 +755,7 @@ window.OPENELS_DATA = {
           "repository": "docker.io/library/debian",
           "tag": "bookworm-slim",
           "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
-          "apt_snapshot": "20261215T120000Z"
+          "apt_snapshot": "20261216T110000Z"
         },
         "upstream": {
           "provider": "Debian 12 LTS (bookworm-security)",

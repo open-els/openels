@@ -11,19 +11,19 @@
   "variants": [
     {
       "variant": "cli",
-      "immutable_tag": "7.4.33-sec20261204-cli-r1",
+      "immutable_tag": "7.4.33-sec20261204-cli-r2",
       "floating_tag": "7.4-cli",
       "dockerfile": "images/runtime-php/7.4/cli/Dockerfile"
     },
     {
       "variant": "fpm",
-      "immutable_tag": "7.4.33-sec20261204-fpm-r1",
+      "immutable_tag": "7.4.33-sec20261204-fpm-r2",
       "floating_tag": "7.4-fpm",
       "dockerfile": "images/runtime-php/7.4/fpm/Dockerfile"
     },
     {
       "variant": "apache",
-      "immutable_tag": "7.4.33-sec20261204-apache-r1",
+      "immutable_tag": "7.4.33-sec20261204-apache-r2",
       "floating_tag": "7.4-apache",
       "dockerfile": "images/runtime-php/7.4/apache/Dockerfile"
     }
@@ -32,7 +32,7 @@
     "repository": "docker.io/library/debian",
     "tag": "bookworm-slim",
     "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
-    "apt_snapshot": "20261214T120000Z"
+    "apt_snapshot": "20261216T110000Z"
   },
   "upstream": {
     "provider": "remicollet/php-src-security",
