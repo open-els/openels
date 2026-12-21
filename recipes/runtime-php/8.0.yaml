@@ -1,53 +1,49 @@
 schema_version: 1
 product_type: runtime-php
-series: "8.0"
+series: '8.0'
 org: open-els
-# PHP License 3.01 Clause 4 compliant repository name following the explicit
-# "Foo for PHP" allowlist ("saying 'Foo for PHP' instead of calling it 'PHP Foo' or 'phpfoo'").
 image_repo: els-for-php
-revision: 2
+revision: 3
 architectures:
-  - linux/amd64
-  - linux/arm64
+- linux/amd64
+- linux/arm64
 variants:
-  - cli
-  - fpm
-  - apache
-
+- cli
+- fpm
+- apache
 base_image:
   repository: docker.io/library/debian
-  tag: "bookworm-slim"
-  digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
-  apt_snapshot: "20261216T110000Z"
-
+  tag: bookworm-slim
+  digest: sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+  apt_snapshot: 20261221T100000Z
 upstream:
-  provider: "remicollet/php-src-security"
-  maintenance_note: "Independent community build from Remi Collet security backports with 2 SHA256-pinned Debian Salsa OpenSSL 3.0 patches (minimal compatibility + bug 79589 EOF fix); not affiliated with or endorsed by The PHP Group."
-  repository: "https://github.com/remicollet/php-src-security"
-  branch: "PHP-8.0-security-backports"
-  commit: "ea2ef42c971f0850e5387361772e170369782821"
-  commit_date: "2026-12-04T15:01:23Z"
-  upstream_base_version: "8.0.30"
-  patch_level: "sec20261204"
+  provider: remicollet/php-src-security
+  maintenance_note: Independent community build from Remi Collet security backports
+    with 2 SHA256-pinned Debian Salsa OpenSSL 3.0 patches (minimal compatibility +
+    bug 79589 EOF fix); not affiliated with or endorsed by The PHP Group.
+  repository: https://github.com/remicollet/php-src-security
+  branch: PHP-8.0-security-backports
+  commit: ea2ef42c971f0850e5387361772e170369782821
+  commit_date: '2026-12-04T15:01:23Z'
+  upstream_base_version: 8.0.30
+  patch_level: sec20261204
   backported_ghsa_count: 67
   backported_cve_count: 77
   openssl3_native: false
   extra_patches:
-    - file: "8.0/0041-Add-minimal-OpenSSL-3.0-patch.patch"
-      sha256: "ef1499da7f055aeb2fe64d1b5fe753978223e1ed697081483ff9ead42df8f83d"
-      source_url: "https://salsa.debian.org/php-team/php/-/blob/c5cd28003b8a1fa865f64b3ca5a311b8c26f6ed2/debian/patches/0041-Add-minimal-OpenSSL-3.0-patch.patch"
-    - file: "8.0/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch"
-      sha256: "3383d1881379827e02b42842367666725f4f54f4364d937c6acb0ee67bce84a2"
-      source_url: "https://salsa.debian.org/php-team/php/-/blob/c5cd28003b8a1fa865f64b3ca5a311b8c26f6ed2/debian/patches/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch"
-
+  - file: 8.0/0041-Add-minimal-OpenSSL-3.0-patch.patch
+    sha256: ef1499da7f055aeb2fe64d1b5fe753978223e1ed697081483ff9ead42df8f83d
+    source_url: https://salsa.debian.org/php-team/php/-/blob/c5cd28003b8a1fa865f64b3ca5a311b8c26f6ed2/debian/patches/0041-Add-minimal-OpenSSL-3.0-patch.patch
+  - file: 8.0/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch
+    sha256: 3383d1881379827e02b42842367666725f4f54f4364d937c6acb0ee67bce84a2
+    source_url: https://salsa.debian.org/php-team/php/-/blob/c5cd28003b8a1fa865f64b3ca5a311b8c26f6ed2/debian/patches/0043-Fix-bug-79589-ssl3_read_n-unexpected-eof-while-readi.patch
 licensing:
-  primary_license: "PHP-3.01"
-  helper_scripts_upstream: "https://github.com/docker-library/php"
-  helper_scripts_commit: "6c58a766fb7ecb61a99803a05f2a41998cef2c29"
-  helper_scripts_license: "MIT"
+  primary_license: PHP-3.01
+  helper_scripts_upstream: https://github.com/docker-library/php
+  helper_scripts_commit: 6c58a766fb7ecb61a99803a05f2a41998cef2c29
+  helper_scripts_license: MIT
   php_group_written_permission_ref: null
   written_offer_years: 3
-
 tags:
-  immutable_template: "8.0.30-sec20261204-{variant}-r2"
-  floating_template: "8.0-{variant}"
+  immutable_template: 8.0.30-sec20261204-{variant}-r3
+  floating_template: 8.0-{variant}

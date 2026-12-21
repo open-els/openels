@@ -5,7 +5,7 @@
 # Upstream security source: Canonical Ubuntu 24.04 LTS (noble/main) (8.0.46-0ubuntu0.24.04.6)
 # Non-affiliation notice: Independent community build; not affiliated with Oracle or Canonical.
 
-FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+FROM docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 ENV MYSQL_VERSION="8.0.46-0ubuntu0.24.04.6"
 
@@ -13,11 +13,11 @@ LABEL org.opencontainers.image.title="OpenELS MySQL 8.0 Compat" \
       org.opencontainers.image.description="Independent community container image packaging Canonical Ubuntu 24.04 LTS security-maintained mysql-server-8.0. Not affiliated with or endorsed by Oracle or Canonical." \
       org.opencontainers.image.url="https://openels.org" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
-      org.opencontainers.image.version="8.0.46-ubuntu24.04.6-r2" \
+      org.opencontainers.image.version="8.0.46-ubuntu24.04.6-r3" \
       org.opencontainers.image.licenses="GPL-2.0-only" \
       org.openels.licensing.scope="primary-package; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.provider="Canonical Ubuntu 24.04 LTS (noble/main)" \
-      org.openels.upstream.snapshot="20261214T120000Z" \
+      org.openels.upstream.snapshot="20261221T100000Z" \
       org.openels.upstream.package="mysql-server-8.0=8.0.46-0ubuntu0.24.04.6" \
       org.openels.upstream.support-until="2029-06"
 
@@ -33,7 +33,7 @@ RUN set -eux; \
     #    then pin APT to exact recipe snapshot timestamp & upgrade base OS
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates; \
-    sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261214T120000Z/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261214T120000Z/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/20261214T120000Z/|g" /etc/apt/sources.list.d/ubuntu.sources; \
+    sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261221T100000Z/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261221T100000Z/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/20261221T100000Z/|g" /etc/apt/sources.list.d/ubuntu.sources; \
     printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \

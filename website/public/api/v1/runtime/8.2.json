@@ -11,19 +11,19 @@
   "variants": [
     {
       "variant": "cli",
-      "immutable_tag": "8.2.36-sec20261117-cli-r2",
+      "immutable_tag": "8.2.36-sec20261117-cli-r3",
       "floating_tag": "8.2-cli",
       "dockerfile": "images/runtime-php/8.2/cli/Dockerfile"
     },
     {
       "variant": "fpm",
-      "immutable_tag": "8.2.36-sec20261117-fpm-r2",
+      "immutable_tag": "8.2.36-sec20261117-fpm-r3",
       "floating_tag": "8.2-fpm",
       "dockerfile": "images/runtime-php/8.2/fpm/Dockerfile"
     },
     {
       "variant": "apache",
-      "immutable_tag": "8.2.36-sec20261117-apache-r2",
+      "immutable_tag": "8.2.36-sec20261117-apache-r3",
       "floating_tag": "8.2-apache",
       "dockerfile": "images/runtime-php/8.2/apache/Dockerfile"
     }
@@ -31,8 +31,8 @@
   "base_image": {
     "repository": "docker.io/library/debian",
     "tag": "bookworm-slim",
-    "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
-    "apt_snapshot": "20261216T110000Z"
+    "digest": "sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c",
+    "apt_snapshot": "20261221T100000Z"
   },
   "upstream": {
     "provider": "php/php-src (pre-EOL staging; transitions to remicollet/php-src-security post-2026-12-31)",

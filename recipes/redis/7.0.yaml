@@ -1,59 +1,56 @@
 schema_version: 1
 product_type: redis
-series: "7.0"
+series: '7.0'
 org: open-els
 image_repo: redis-compat
-revision: 2
+revision: 3
 architectures:
-  - linux/amd64
-  - linux/arm64
+- linux/amd64
+- linux/arm64
 variants:
-  - standard
-
+- standard
 base_image:
   repository: docker.io/library/debian
-  tag: "bookworm-slim"
-  digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
-  apt_snapshot: "20261216T110000Z"
-
+  tag: bookworm-slim
+  digest: sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+  apt_snapshot: 20261221T100000Z
 upstream:
-  provider: "Debian 12 LTS (bookworm-security)"
-  maintenance_note: "Debian 12 LTS community best-effort security maintenance through 2028-06 for pre-RSALv2 BSD-3-Clause Redis 7.0; not Redis Ltd. official support."
-  lts_support_tier: "best_effort"
-  support_until: "2028-06"
-  source_name: "redis"
-  suite: "bookworm-security"
-  component: "main"
-  package_version: "5:7.0.15-1~deb12u10"
-  upstream_base_version: "7.0.15"
-  security_tracker_url: "https://security-tracker.debian.org/tracker/source-package/redis"
+  provider: Debian 12 LTS (bookworm-security)
+  maintenance_note: Debian 12 LTS community best-effort security maintenance through
+    2028-06 for pre-RSALv2 BSD-3-Clause Redis 7.0; not Redis Ltd. official support.
+  lts_support_tier: best_effort
+  support_until: 2028-06
+  source_name: redis
+  suite: bookworm-security
+  component: main
+  package_version: 5:7.0.15-1~deb12u10
+  upstream_base_version: 7.0.15
+  security_tracker_url: https://security-tracker.debian.org/tracker/source-package/redis
   source_files:
-    - filename: "redis_7.0.15-1~deb12u10.dsc"
-      url: "https://snapshot.debian.org/archive/debian-security/20261215T120000Z/pool/updates/main/r/redis/redis_7.0.15-1~deb12u10.dsc"
-      sha256: "6416560d9f6e692a524867d8a437d97c9310c374a70d0bac1fee9259bf5e9463"
-    - filename: "redis_7.0.15.orig.tar.gz"
-      url: "https://snapshot.debian.org/archive/debian-security/20261215T120000Z/pool/updates/main/r/redis/redis_7.0.15.orig.tar.gz"
-      sha256: "4b1dc4ee6d622a09fff9c6777191209750fb5e5a725ef78ea012d6eef4c22982"
-    - filename: "redis_7.0.15-1~deb12u10.debian.tar.xz"
-      url: "https://snapshot.debian.org/archive/debian-security/20261215T120000Z/pool/updates/main/r/redis/redis_7.0.15-1~deb12u10.debian.tar.xz"
-      sha256: "77d8423c427657bb2f5b635f51184e8064a51c93fcbd7519146da587a8361bbc"
+  - filename: redis_7.0.15-1~deb12u10.dsc
+    url: https://snapshot.debian.org/archive/debian-security/20261215T120000Z/pool/updates/main/r/redis/redis_7.0.15-1~deb12u10.dsc
+    sha256: 6416560d9f6e692a524867d8a437d97c9310c374a70d0bac1fee9259bf5e9463
+  - filename: redis_7.0.15.orig.tar.gz
+    url: https://snapshot.debian.org/archive/debian-security/20261215T120000Z/pool/updates/main/r/redis/redis_7.0.15.orig.tar.gz
+    sha256: 4b1dc4ee6d622a09fff9c6777191209750fb5e5a725ef78ea012d6eef4c22982
+  - filename: redis_7.0.15-1~deb12u10.debian.tar.xz
+    url: https://snapshot.debian.org/archive/debian-security/20261215T120000Z/pool/updates/main/r/redis/redis_7.0.15-1~deb12u10.debian.tar.xz
+    sha256: 77d8423c427657bb2f5b635f51184e8064a51c93fcbd7519146da587a8361bbc
   recent_dlas:
-    - "DLA-4025-1"
-    - "DLA-4162-1"
-    - "DLA-4240-1"
-    - "DLA-4325-1"
-    - "DLA-4682-1"
-    - "DLA-4722-1"
-    - "DLA-4794-1"
-
+  - DLA-4025-1
+  - DLA-4162-1
+  - DLA-4240-1
+  - DLA-4325-1
+  - DLA-4682-1
+  - DLA-4722-1
+  - DLA-4794-1
 licensing:
-  primary_license: "BSD-3-Clause"
-  entrypoint_upstream: "https://github.com/docker-library/redis"
-  entrypoint_commit: "6a0352007d6aee0155b1c026203a873268707611"
+  primary_license: BSD-3-Clause
+  entrypoint_upstream: https://github.com/docker-library/redis
+  entrypoint_commit: 6a0352007d6aee0155b1c026203a873268707611
   written_offer_years: 3
-
 tags:
-  immutable: "7.0.15-deb12u10-r2"
+  immutable: 7.0.15-deb12u10-r3
   floating:
-    - "7.0"
-    - "7.0-bookworm"
+  - '7.0'
+  - 7.0-bookworm

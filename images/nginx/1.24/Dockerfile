@@ -5,7 +5,7 @@
 # Upstream security source: Canonical Ubuntu 24.04 LTS (noble/main) (1.24.0-2ubuntu7.23)
 # Non-affiliation notice: Independent community build; not affiliated with F5, Inc., NGINX, or Canonical.
 
-FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+FROM docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 ENV NGINX_VERSION="1.24.0" \
     OPENELS_PACKAGE_VERSION="1.24.0-2ubuntu7.23"
@@ -14,11 +14,11 @@ LABEL org.opencontainers.image.title="OpenELS Nginx 1.24 Compat" \
       org.opencontainers.image.description="Independent community container image packaging Canonical Ubuntu 24.04 LTS security-maintained nginx 1.24. Not affiliated with or endorsed by F5, Inc., NGINX, or Canonical." \
       org.opencontainers.image.url="https://openels.org" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
-      org.opencontainers.image.version="1.24.0-2ubuntu7.23-r1" \
+      org.opencontainers.image.version="1.24.0-2ubuntu7.23-r2" \
       org.opencontainers.image.licenses="BSD-2-Clause" \
       org.openels.licensing.scope="primary-package; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.provider="Canonical Ubuntu 24.04 LTS (noble/main)" \
-      org.openels.upstream.snapshot="20261215T120000Z" \
+      org.openels.upstream.snapshot="20261221T100000Z" \
       org.openels.upstream.package="nginx=1.24.0-2ubuntu7.23" \
       org.openels.upstream.support-until="2029-06" \
       org.openels.security.pqc-note="Ubuntu 24.04 OpenSSL 3.0.x (classical TLS 1.3 only; no NIST ML-KEM/ML-DSA). Terminate public PQC-sensitive traffic behind an OpenSSL 3.5+ edge."
@@ -34,8 +34,8 @@ RUN set -eux; \
     # 3. Bootstrap ca-certificates, pin APT to exact Ubuntu snapshot & upgrade base OS
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates; \
-    sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261215T120000Z/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261215T120000Z/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/20261215T120000Z/|g" /etc/apt/sources.list.d/ubuntu.sources; \
-    grep -q "snapshot.ubuntu.com/ubuntu/20261215T120000Z/" /etc/apt/sources.list.d/ubuntu.sources; \
+    sed -i "s|^URIs: http://archive.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261221T100000Z/|g; s|^URIs: http://security.ubuntu.com/ubuntu/|URIs: https://snapshot.ubuntu.com/ubuntu/20261221T100000Z/|g; s|^URIs: http://ports.ubuntu.com/ubuntu-ports/|URIs: https://snapshot.ubuntu.com/ubuntu/20261221T100000Z/|g" /etc/apt/sources.list.d/ubuntu.sources; \
+    grep -q "snapshot.ubuntu.com/ubuntu/20261221T100000Z/" /etc/apt/sources.list.d/ubuntu.sources; \
     if grep -qE '^URIs:[[:space:]]+https?://(archive|security|ports)\.ubuntu\.com/' /etc/apt/sources.list.d/ubuntu.sources; then echo "ERROR: unpinned Ubuntu archive URI remains" >&2; exit 1; fi; \
     printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     apt-get update; \

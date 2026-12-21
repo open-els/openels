@@ -6,7 +6,7 @@
 # Compliance Notice (PHP License 3.01 Clause 4): Independent community build named
 # "OpenELS for PHP" ('Foo for PHP' pattern); not affiliated with or endorsed by The PHP Group.
 
-FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ENV PHPIZE_DEPS="\
     autoconf \
@@ -30,7 +30,7 @@ LABEL org.opencontainers.image.title="OpenELS for PHP 8.2 (apache)" \
       org.opencontainers.image.description="Independent community security-patched build (OpenELS for PHP 8.2) from php/php-src (pre-EOL staging; transitions to remicollet/php-src-security post-2026-12-31) (PHP-8.2), drop-in compatible with official 8.2-apache container interfaces. Not affiliated with or endorsed by The PHP Group." \
       org.opencontainers.image.url="https://openels.org" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
-      org.opencontainers.image.version="8.2.36-sec20261117-apache-r2" \
+      org.opencontainers.image.version="8.2.36-sec20261117-apache-r3" \
       org.opencontainers.image.licenses="PHP-3.01" \
       org.openels.licensing.scope="primary-runtime; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.repository="https://github.com/php/php-src" \
@@ -38,13 +38,13 @@ LABEL org.opencontainers.image.title="OpenELS for PHP 8.2 (apache)" \
       org.openels.upstream.commit="bbc92cfe9a4f00a72bff5766b17842b0425b0050" \
       org.openels.upstream.base-version="8.2.36" \
       org.openels.upstream.patch-level="sec20261117" \
-      org.openels.upstream.snapshot="20261216T110000Z"
+      org.openels.upstream.snapshot="20261221T100000Z"
 
 # 1. Pin Debian 12 snapshot & upgrade base OS to eliminate fixable OS CVEs
 RUN set -eux; \
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
     printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm-updates main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s/ bookworm-security main\n' \
-      "20261216T110000Z" "20261216T110000Z" "20261216T110000Z" > /etc/apt/sources.list.d/debian-snapshot.list; \
+      "20261221T100000Z" "20261221T100000Z" "20261221T100000Z" > /etc/apt/sources.list.d/debian-snapshot.list; \
     printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \

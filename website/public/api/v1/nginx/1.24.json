@@ -9,7 +9,7 @@
     "linux/arm64"
   ],
   "tags": {
-    "immutable": "1.24.0-2ubuntu7.23-r1",
+    "immutable": "1.24.0-2ubuntu7.23-r2",
     "floating": [
       "1.24",
       "1.24-ubuntu24.04"
@@ -18,8 +18,8 @@
   "base_image": {
     "repository": "docker.io/library/ubuntu",
     "tag": "24.04",
-    "digest": "sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
-    "apt_snapshot": "20261215T120000Z"
+    "digest": "sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09",
+    "apt_snapshot": "20261221T100000Z"
   },
   "upstream": {
     "provider": "Canonical Ubuntu 24.04 LTS (noble/main)",

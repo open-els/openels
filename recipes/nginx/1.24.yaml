@@ -1,52 +1,50 @@
 schema_version: 1
 product_type: nginx
-series: "1.24"
+series: '1.24'
 org: open-els
 image_repo: nginx-compat
-revision: 1
+revision: 2
 architectures:
-  - linux/amd64
-  - linux/arm64
+- linux/amd64
+- linux/arm64
 variants:
-  - standard
-
+- standard
 base_image:
   repository: docker.io/library/ubuntu
-  tag: "24.04"
-  digest: "sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
-  apt_snapshot: "20261215T120000Z"
-
+  tag: '24.04'
+  digest: sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+  apt_snapshot: 20261221T100000Z
 upstream:
-  provider: "Canonical Ubuntu 24.04 LTS (noble/main)"
-  maintenance_note: "Canonical security maintenance (Standard Support through 2029-06) on OpenSSL 3.0.x; not F5/NGINX official support. Terminate public PQC-sensitive TLS behind an OpenSSL 3.5+ edge."
-  support_until: "2029-06"
-  source_name: "nginx"
-  series: "noble"
-  pocket: "Security"
-  component: "main"
-  package_version: "1.24.0-2ubuntu7.23"
-  upstream_base_version: "1.24.0"
-  eol_baseline_version: "1.24.0-2ubuntu7"
-  date_published: "2026-12-14T14:15:35.114008+00:00"
-  changelog_url: "https://changelogs.ubuntu.com/changelogs/pool/main/n/nginx/nginx_1.24.0-2ubuntu7.23/changelog"
+  provider: Canonical Ubuntu 24.04 LTS (noble/main)
+  maintenance_note: Canonical security maintenance (Standard Support through 2029-06)
+    on OpenSSL 3.0.x; not F5/NGINX official support. Terminate public PQC-sensitive
+    TLS behind an OpenSSL 3.5+ edge.
+  support_until: 2029-06
+  source_name: nginx
+  series: noble
+  pocket: Security
+  component: main
+  package_version: 1.24.0-2ubuntu7.23
+  upstream_base_version: 1.24.0
+  eol_baseline_version: 1.24.0-2ubuntu7
+  date_published: '2026-12-14T14:15:35.114008+00:00'
+  changelog_url: https://changelogs.ubuntu.com/changelogs/pool/main/n/nginx/nginx_1.24.0-2ubuntu7.23/changelog
   source_files:
-    - filename: "nginx_1.24.0-2ubuntu7.23.dsc"
-      url: "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/nginx/1.24.0-2ubuntu7.23/nginx_1.24.0-2ubuntu7.23.dsc"
-    - filename: "nginx_1.24.0.orig.tar.gz"
-      url: "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/nginx/1.24.0-2ubuntu7.23/nginx_1.24.0.orig.tar.gz"
-    - filename: "nginx_1.24.0-2ubuntu7.23.debian.tar.xz"
-      url: "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/nginx/1.24.0-2ubuntu7.23/nginx_1.24.0-2ubuntu7.23.debian.tar.xz"
+  - filename: nginx_1.24.0-2ubuntu7.23.dsc
+    url: https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/nginx/1.24.0-2ubuntu7.23/nginx_1.24.0-2ubuntu7.23.dsc
+  - filename: nginx_1.24.0.orig.tar.gz
+    url: https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/nginx/1.24.0-2ubuntu7.23/nginx_1.24.0.orig.tar.gz
+  - filename: nginx_1.24.0-2ubuntu7.23.debian.tar.xz
+    url: https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/nginx/1.24.0-2ubuntu7.23/nginx_1.24.0-2ubuntu7.23.debian.tar.xz
   security_patches: []
   post_eol_cve_count: 38
-
 licensing:
-  primary_license: "BSD-2-Clause"
-  entrypoint_upstream: "https://github.com/nginxinc/docker-nginx"
-  entrypoint_commit: "0f97ccfcfb9b2c1947583e741d33ee2535953ffa"
+  primary_license: BSD-2-Clause
+  entrypoint_upstream: https://github.com/nginxinc/docker-nginx
+  entrypoint_commit: 0f97ccfcfb9b2c1947583e741d33ee2535953ffa
   written_offer_years: 3
-
 tags:
-  immutable: "1.24.0-2ubuntu7.23-r1"
+  immutable: 1.24.0-2ubuntu7.23-r2
   floating:
-    - "1.24"
-    - "1.24-ubuntu24.04"
+  - '1.24'
+  - 1.24-ubuntu24.04
