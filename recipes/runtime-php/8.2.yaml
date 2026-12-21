@@ -1,47 +1,44 @@
 schema_version: 1
 product_type: runtime-php
-series: "8.2"
+series: '8.2'
 org: open-els
-# PHP License 3.01 Clause 4 compliant repository name following the explicit
-# "Foo for PHP" allowlist ("saying 'Foo for PHP' instead of calling it 'PHP Foo' or 'phpfoo'").
 image_repo: els-for-php
-revision: 2
+revision: 3
 architectures:
-  - linux/amd64
-  - linux/arm64
+- linux/amd64
+- linux/arm64
 variants:
-  - cli
-  - fpm
-  - apache
-
+- cli
+- fpm
+- apache
 base_image:
   repository: docker.io/library/debian
-  tag: "bookworm-slim"
-  digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
-  apt_snapshot: "20261216T110000Z"
-
+  tag: bookworm-slim
+  digest: sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+  apt_snapshot: 20261221T100000Z
 upstream:
-  provider: "php/php-src (pre-EOL staging; transitions to remicollet/php-src-security post-2026-12-31)"
-  maintenance_note: "Pre-EOL staging build anchored to official php-8.2.36 ahead of 2026-12-31 EOL; switches to remicollet/php-src-security PHP-8.2-security-backports upon first post-EOL security commit with Debian 12 bookworm-security cross-check."
-  repository: "https://github.com/php/php-src"
-  branch: "PHP-8.2"
-  commit: "bbc92cfe9a4f00a72bff5766b17842b0425b0050"
-  commit_date: "2026-11-17T14:22:14Z"
-  upstream_base_version: "8.2.36"
-  patch_level: "sec20261117"
+  provider: php/php-src (pre-EOL staging; transitions to remicollet/php-src-security
+    post-2026-12-31)
+  maintenance_note: Pre-EOL staging build anchored to official php-8.2.36 ahead of
+    2026-12-31 EOL; switches to remicollet/php-src-security PHP-8.2-security-backports
+    upon first post-EOL security commit with Debian 12 bookworm-security cross-check.
+  repository: https://github.com/php/php-src
+  branch: PHP-8.2
+  commit: bbc92cfe9a4f00a72bff5766b17842b0425b0050
+  commit_date: '2026-11-17T14:22:14Z'
+  upstream_base_version: 8.2.36
+  patch_level: sec20261117
   backported_ghsa_count: 0
   backported_cve_count: 0
   openssl3_native: true
   extra_patches: []
-
 licensing:
-  primary_license: "PHP-3.01"
-  helper_scripts_upstream: "https://github.com/docker-library/php"
-  helper_scripts_commit: "6c58a766fb7ecb61a99803a05f2a41998cef2c29"
-  helper_scripts_license: "MIT"
+  primary_license: PHP-3.01
+  helper_scripts_upstream: https://github.com/docker-library/php
+  helper_scripts_commit: 6c58a766fb7ecb61a99803a05f2a41998cef2c29
+  helper_scripts_license: MIT
   php_group_written_permission_ref: null
   written_offer_years: 3
-
 tags:
-  immutable_template: "8.2.36-sec20261117-{variant}-r2"
-  floating_template: "8.2-{variant}"
+  immutable_template: 8.2.36-sec20261117-{variant}-r3
+  floating_template: 8.2-{variant}

@@ -5,7 +5,7 @@
 # Upstream security source: Debian 12 LTS (bookworm-security) (5:7.0.15-1~deb12u10)
 # Non-affiliation notice: Independent community build; not affiliated with Redis Ltd. or Debian.
 
-FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ENV REDIS_VERSION="7.0.15" \
     OPENELS_PACKAGE_VERSION="5:7.0.15-1~deb12u10"
@@ -14,12 +14,12 @@ LABEL org.opencontainers.image.title="OpenELS Redis 7.0 Compat" \
       org.opencontainers.image.description="Independent community container image packaging Debian 12 LTS security-maintained BSD-3-Clause redis 7.0. Not affiliated with or endorsed by Redis Ltd. or the Debian Project." \
       org.opencontainers.image.url="https://openels.org" \
       org.opencontainers.image.source="https://github.com/open-els/openels" \
-      org.opencontainers.image.version="7.0.15-deb12u10-r2" \
+      org.opencontainers.image.version="7.0.15-deb12u10-r3" \
       org.opencontainers.image.licenses="BSD-3-Clause" \
       org.openels.licensing.scope="primary-package; 3-year written source offer at /usr/share/doc/openels/SOURCE-OFFER.txt; full-image GPL/LGPL manifest published in GitHub Releases" \
       org.openels.upstream.provider="Debian 12 LTS (bookworm-security)" \
       org.openels.upstream.lts-tier="best_effort" \
-      org.openels.upstream.snapshot="20261216T110000Z" \
+      org.openels.upstream.snapshot="20261221T100000Z" \
       org.openels.upstream.package="redis-server=5:7.0.15-1~deb12u10" \
       org.openels.upstream.support-until="2028-06"
 
@@ -33,7 +33,7 @@ RUN set -eux; \
     # 3. Pin Debian 12 snapshot (bookworm + bookworm-security) & upgrade base OS
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
     printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s/ bookworm-updates main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s/ bookworm-security main\n' \
-      "20261216T110000Z" "20261216T110000Z" "20261216T110000Z" > /etc/apt/sources.list.d/debian-snapshot.list; \
+      "20261221T100000Z" "20261221T100000Z" "20261221T100000Z" > /etc/apt/sources.list.d/debian-snapshot.list; \
     printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
